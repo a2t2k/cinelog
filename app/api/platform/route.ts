@@ -1,11 +1,12 @@
 // 특정 플랫폼의 인기 작품 가져오기
-// 호출 예: fetch('/api/platform?name=Netflix')
+// 호출 예: fetch('/api/platform?name=Netflix&page=2')
 
 import { NextRequest, NextResponse } from "next/server";
 import { fetchByPlatform, toAppMovie } from "@/lib/tmdb";
 
 export async function GET(req: NextRequest) {
   const platform = req.nextUrl.searchParams.get("name");
+  const page = Math.max(1, parseInt(req.nextUrl.searchParams.get("page") || "1", 10) || 1);
 
   if (!platform) {
     return NextResponse.json(
@@ -15,13 +16,15 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const tmdbMovies = await fetchByPlatform(platform);
-    const movies = tmdbMovies.map((m) => toAppMovie(m, platform));
+    const { items, hasMore } = await fetchByPlatform(platform, page);
+    const movies = items.map((m) => toAppMovie(m, platform));
 
     return NextResponse.json({
       success: true,
       platform,
+      page,
       count: movies.length,
+      hasMore,
       data: movies,
     });
   } catch (error) {

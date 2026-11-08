@@ -68,6 +68,14 @@ function getDb() {
       method     TEXT NOT NULL
     );
   `);
+
+  // 작성자 확인용 수정 토큰의 해시 (기존 DB에는 컬럼이 없으므로 추가)
+  // 이 컬럼이 없던 시절의 리뷰는 NULL → 아무도 수정·삭제할 수 없음
+  const columns = db.prepare(`PRAGMA table_info(reviews)`).all() as { name: string }[];
+  if (!columns.some((c) => c.name === "owner_token_hash")) {
+    db.exec(`ALTER TABLE reviews ADD COLUMN owner_token_hash TEXT`);
+  }
+
   schemaReady = true;
   return db;
 }
@@ -88,18 +96,47 @@ export function listReviews(limit = 100): ReviewRow[] {
   return rows.map(toReview);
 }
 
-export function insertReview(r: Omit<ReviewRow, "id" | "createdAt">): ReviewRow {
+export function insertReview(r: Omit<ReviewRow, "id" | "createdAt">, ownerTokenHash: string): ReviewRow {
   const db = getDb();
   const { lastInsertRowid } = db
     .prepare(
       `INSERT INTO reviews (uuid, movie_id, movie_title, movie_poster, movie_platform, title, text,
-         rating, sentiment, sen_class, sentiment_score, sentiment_method, spoiler)
+         rating, sentiment, sen_class, sentiment_score, sentiment_method, spoiler, owner_token_hash)
        VALUES (@uuid, @movieId, @movieTitle, @moviePoster, @moviePlatform, @title, @text,
-         @rating, @sentiment, @senClass, @sentimentScore, @sentimentMethod, @spoiler)`
+         @rating, @sentiment, @senClass, @sentimentScore, @sentimentMethod, @spoiler, @ownerTokenHash)`
     )
-    .run({ ...r, spoiler: r.spoiler ? 1 : 0 });
-  const row = db.prepare(`SELECT ${SELECT_COLUMNS} FROM reviews WHERE id = ?`).get(lastInsertRowid) as RawRow;
-  return toReview(row);
+    .run({ ...r, spoiler: r.spoiler ? 1 : 0, ownerTokenHash });
+  return getReview(Number(lastInsertRowid))!;
+}
+
+export function getReview(id: number): ReviewRow | null {
+  const row = getDb().prepare(`SELECT ${SELECT_COLUMNS} FROM reviews WHERE id = ?`).get(id) as RawRow | undefined;
+  return row ? toReview(row) : null;
+}
+
+/** 리뷰가 없으면 undefined, 수정 토큰이 없는(예전) 리뷰면 null */
+export function getReviewOwnerHash(id: number): string | null | undefined {
+  const row = getDb().prepare(`SELECT owner_token_hash AS hash FROM reviews WHERE id = ?`).get(id) as
+    | { hash: string | null }
+    | undefined;
+  return row?.hash;
+}
+
+export type ReviewUpdate = Pick<ReviewRow, "title" | "text" | "rating" | "spoiler" | "sentiment" | "senClass" | "sentimentScore" | "sentimentMethod">;
+
+export function updateReview(id: number, u: ReviewUpdate): ReviewRow | null {
+  getDb()
+    .prepare(
+      `UPDATE reviews SET title = @title, text = @text, rating = @rating, spoiler = @spoiler,
+         sentiment = @sentiment, sen_class = @senClass, sentiment_score = @sentimentScore, sentiment_method = @sentimentMethod
+       WHERE id = @id`
+    )
+    .run({ ...u, spoiler: u.spoiler ? 1 : 0, id });
+  return getReview(id);
+}
+
+export function deleteReview(id: number) {
+  getDb().prepare(`DELETE FROM reviews WHERE id = ?`).run(id);
 }
 
 export function listReviewsByMovie(movieId: string): ReviewRow[] {

@@ -12,6 +12,12 @@ export interface SentimentResult {
 
 // rating(1~5, 선택)은 애매한 리뷰를 '보통'으로 판정할 때 보조 신호로 사용
 export async function analyzeSentiment(text: string, rating?: number): Promise<SentimentResult> {
+  // 별점 만점은 사용자가 직접 밝힌 확실한 호평 → 텍스트 분석과 상관없이 긍정
+  // ("미쳤다.." 처럼 짧거나 중의적인 극찬을 모델이 보통·부정으로 오판하는 경우 방지)
+  if (rating === 5) {
+    return { sentiment: "긍정", sClass: "pos", score: 1, method: "rating-5" };
+  }
+
   try {
     const res = await fetch(`${FASTAPI_URL}/api/sentiment`, {
       method: "POST",

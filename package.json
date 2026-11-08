@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "sentiment": "cd sentiment-api && .venv/Scripts/python -m uvicorn main:app --port 8000"
+    "sentiment": "cd sentiment-api && .venv\\Scripts\\python -m uvicorn main:app --port 8000"
   },
   "dependencies": {
     "better-sqlite3": "^13.0.3",

@@ -84,27 +84,36 @@ export const GENRE_IDS: Record<string, { movie: number; tv: number }> = {
 /**
  * 특정 장르의 인기 작품 가져오기
  */
-export async function fetchByGenre(genreKey: string): Promise<TMDBMovie[]> {
-  const apiKey = getApiKey();
+export async function fetchByGenre(genreKey: string, page = 1): Promise<PagedResult> {
   const genreIds = GENRE_IDS[genreKey];
 
   if (!genreIds) {
     throw new Error(`알 수 없는 장르: ${genreKey}`);
   }
 
+  return discoverMoviesAndTv(`with_genres=${genreIds.movie}`, `with_genres=${genreIds.tv}`, page);
+}
+
+export interface PagedResult {
+  items: TMDBMovie[];
+  hasMore: boolean; // 영화·TV 중 하나라도 다음 페이지가 있으면 true
+}
+
+/**
+ * discover API로 영화 + TV를 같은 조건으로 한 페이지씩 가져와 합침 (장르·플랫폼 공통)
+ * movieQuery / tvQuery: 장르 id 가 영화·TV 에서 다르기 때문에 따로 받음
+ */
+async function discoverMoviesAndTv(movieQuery: string, tvQuery: string, page: number): Promise<PagedResult> {
+  const apiKey = getApiKey();
+  const base = `api_key=${apiKey}&language=ko-KR&sort_by=popularity.desc&page=${page}`;
+
   const [movieRes, tvRes] = await Promise.all([
-    fetch(
-      `${TMDB_BASE}/discover/movie?api_key=${apiKey}&language=ko-KR&with_genres=${genreIds.movie}&sort_by=popularity.desc&page=1`,
-      { next: { revalidate: 3600 } }
-    ),
-    fetch(
-      `${TMDB_BASE}/discover/tv?api_key=${apiKey}&language=ko-KR&with_genres=${genreIds.tv}&sort_by=popularity.desc&page=1`,
-      { next: { revalidate: 3600 } }
-    ),
+    fetch(`${TMDB_BASE}/discover/movie?${base}&${movieQuery}`, { next: { revalidate: 3600 } }),
+    fetch(`${TMDB_BASE}/discover/tv?${base}&${tvQuery}`, { next: { revalidate: 3600 } }),
   ]);
 
   if (!movieRes.ok || !tvRes.ok) {
-    throw new Error(`장르 데이터 가져오기 실패`);
+    throw new Error("TMDB discover 호출 실패");
   }
 
   const movies: TMDBResponse = await movieRes.json();
@@ -115,10 +124,12 @@ export async function fetchByGenre(genreKey: string): Promise<TMDBMovie[]> {
     ...tvs.results.map((t) => ({ ...t, media_type: "tv" as const })),
   ];
 
-  return combined
-    .filter((item) => item.poster_path && item.vote_average > 0)
-    .sort((a, b) => b.vote_average - a.vote_average)
-    .slice(0, 20);
+  return {
+    items: combined
+      .filter((item) => item.poster_path && item.vote_average > 0)
+      .sort((a, b) => b.vote_average - a.vote_average),
+    hasMore: page < Math.max(movies.total_pages, tvs.total_pages),
+  };
 }
 
 /**
@@ -278,42 +289,15 @@ export const PROVIDER_IDS: Record<string, number> = {
  * 특정 플랫폼에서 볼 수 있는 인기 작품 가져오기
  * 한국 OTT는 결과가 적을 수 있음 (TMDB 데이터 한계)
  */
-export async function fetchByPlatform(platformName: string): Promise<TMDBMovie[]> {
-  const apiKey = getApiKey();
+export async function fetchByPlatform(platformName: string, page = 1): Promise<PagedResult> {
   const providerId = PROVIDER_IDS[platformName];
 
   if (!providerId) {
     throw new Error(`알 수 없는 플랫폼: ${platformName}`);
   }
 
-  // discover API로 특정 플랫폼 작품 조회
-  const [movieRes, tvRes] = await Promise.all([
-    fetch(
-      `${TMDB_BASE}/discover/movie?api_key=${apiKey}&language=ko-KR&watch_region=KR&with_watch_providers=${providerId}&sort_by=popularity.desc&page=1`,
-      { next: { revalidate: 3600 } }
-    ),
-    fetch(
-      `${TMDB_BASE}/discover/tv?api_key=${apiKey}&language=ko-KR&watch_region=KR&with_watch_providers=${providerId}&sort_by=popularity.desc&page=1`,
-      { next: { revalidate: 3600 } }
-    ),
-  ]);
-
-  if (!movieRes.ok || !tvRes.ok) {
-    throw new Error(`${platformName} 데이터 가져오기 실패`);
-  }
-
-  const movies: TMDBResponse = await movieRes.json();
-  const tvs: TMDBResponse = await tvRes.json();
-
-  const combined = [
-    ...movies.results.map((m) => ({ ...m, media_type: "movie" as const })),
-    ...tvs.results.map((t) => ({ ...t, media_type: "tv" as const })),
-  ];
-
-  return combined
-    .filter((item) => item.poster_path && item.vote_average > 0)
-    .sort((a, b) => b.vote_average - a.vote_average)
-    .slice(0, 18);
+  const query = `watch_region=KR&with_watch_providers=${providerId}`;
+  return discoverMoviesAndTv(query, query, page);
 }
 
 /**

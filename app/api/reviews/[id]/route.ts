@@ -1,0 +1,70 @@
+// 리뷰 수정·삭제 API — 작성자 본인만 가능 (헤더 X-Edit-Token: 작성 시 받은 수정 토큰)
+// PATCH  /api/reviews/:id  body: { title, text, rating, spoiler } → 감성 분석을 다시 해서 저장
+// DELETE /api/reviews/:id
+
+import { NextRequest, NextResponse } from "next/server";
+import { deleteReview, updateReview } from "@/lib/db";
+import { analyzeSentiment } from "@/lib/sentiment";
+import { checkReviewOwner } from "@/lib/reviewAuth";
+import { parseReviewContent } from "@/lib/reviewInput";
+
+type Ctx = { params: Promise<{ id: string }> };
+
+// 작성자가 아니면 에러 응답, 맞으면 리뷰 id 반환
+async function authorize(req: NextRequest, ctx: Ctx): Promise<number | NextResponse> {
+  const id = Number((await ctx.params).id);
+  if (!Number.isInteger(id) || id < 1) {
+    return NextResponse.json({ success: false, error: "잘못된 리뷰 id 입니다" }, { status: 400 });
+  }
+  const owner = checkReviewOwner(req, id);
+  if (owner === "not_found") {
+    return NextResponse.json({ success: false, error: "리뷰를 찾을 수 없습니다" }, { status: 404 });
+  }
+  if (owner === "forbidden") {
+    return NextResponse.json({ success: false, error: "본인이 작성한 리뷰만 수정·삭제할 수 있습니다" }, { status: 403 });
+  }
+  return id;
+}
+
+export async function PATCH(req: NextRequest, ctx: Ctx) {
+  try {
+    const id = await authorize(req, ctx);
+    if (id instanceof NextResponse) return id;
+
+    const parsed = parseReviewContent(await req.json());
+    if ("error" in parsed) {
+      return NextResponse.json({ success: false, error: parsed.error }, { status: 400 });
+    }
+    const content = parsed.value;
+
+    const s = await analyzeSentiment(content.text, content.rating);
+    const review = updateReview(id, {
+      ...content,
+      sentiment: s.sentiment,
+      senClass: s.sClass,
+      sentimentScore: s.score,
+      sentimentMethod: s.method,
+    });
+    return NextResponse.json({ success: true, data: review });
+  } catch (error) {
+    return NextResponse.json(
+      { success: false, error: error instanceof Error ? error.message : "에러" },
+      { status: 500 }
+    );
+  }
+}
+
+export async function DELETE(req: NextRequest, ctx: Ctx) {
+  try {
+    const id = await authorize(req, ctx);
+    if (id instanceof NextResponse) return id;
+
+    deleteReview(id);
+    return NextResponse.json({ success: true });
+  } catch (error) {
+    return NextResponse.json(
+      { success: false, error: error instanceof Error ? error.message : "에러" },
+      { status: 500 }
+    );
+  }
+}

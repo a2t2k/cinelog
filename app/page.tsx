@@ -1,14 +1,15 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef } from "react";
 import Image from "next/image";
 import { AppMovie } from "@/lib/tmdb";
-import SentimentChart from "@/components/SentimentChart";
 import SentimentReport from "@/components/SentimentReport";
 import { prefetchReports } from "@/lib/prefetchReport";
 import MovieCard from "@/components/MovieCard";
 import ProfanityText from "@/components/ProfanityText";
 import { findProfanity } from "@/lib/profanity";
+import { loadEditTokens, removeEditToken, saveEditToken } from "@/lib/editTokens";
+import { usePagedMovies } from "@/lib/usePagedMovies";
 import { CloseIcon, SearchIcon, StarIcon, Stars, UserIcon } from "@/components/icons";
 
 const PLATFORMS = [
@@ -68,6 +69,10 @@ interface UserReview {
 
 const INITIAL_REVIEWS: UserReview[] = [];
 
+// 작품 목록(인기·플랫폼·장르) 한 번에 보여줄 개수
+const PAGE_SIZE = 20;
+const popularUrl = (page: number) => `/api/popular?page=${page}`;
+
 // 서버(/api/reviews) 리뷰 → 화면용 리뷰
 interface ServerReview extends Omit<UserReview, 'id' | 'time'> {
   id: number;
@@ -88,20 +93,13 @@ function timeAgo(iso: string) {
 }
 
 export default function HomePage() {
-  // 트렌딩 / 메인
-  const [movies, setMovies] = useState<AppMovie[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  // 트렌딩 / 메인 (전체 = 인기작, 플랫폼 선택 시 해당 플랫폼 작품)
+  const trending = usePagedMovies(PAGE_SIZE);
+  const movies = trending.items;
   const [activePlatform, setActivePlatform] = useState('all');
-  const [page, setPage] = useState(1);
-  const [hasMore, setHasMore] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const observerTarget = useRef<HTMLDivElement>(null);
 
-  // 장르
-  const [genreMovies, setGenreMovies] = useState<AppMovie[]>([]);
-  const [genreLoading, setGenreLoading] = useState(false);
-  const [genreError, setGenreError] = useState<string | null>(null);
+  // 장르 (전체 = 인기작)
+  const genre = usePagedMovies(PAGE_SIZE);
   const [activeGenre, setActiveGenre] = useState('all');
 
   // 검색 + 자동완성
@@ -146,8 +144,12 @@ export default function HomePage() {
 
   const isWishlisted = (m: AppMovie) => !!wishlist[`${m.mediaType}-${m.id}`];
 
-  // 저장된 리뷰 불러오기
+  // 내가 쓴 리뷰의 수정 토큰 (reviewId → token). 있으면 수정·삭제 가능
+  const [editTokens, setEditTokens] = useState<Record<string, string>>({});
+
+  // 저장된 리뷰 + 수정 토큰 불러오기
   useEffect(() => {
+    setEditTokens(loadEditTokens());
     fetch('/api/reviews')
       .then((r) => r.json())
       .then((data) => {
@@ -157,114 +159,37 @@ export default function HomePage() {
   }, []);
 
   // 초기 로딩
+  const { load: loadTrending } = trending;
+  const { load: loadGenre } = genre;
   useEffect(() => {
-    fetch("/api/popular?page=1")
-      .then((r) => r.json())
-      .then((res) => {
-        if (res.success) {
-          setMovies(res.data);
-          setGenreMovies(res.data.slice(0, 14));
-          setHasMore(res.hasMore);
-          // 상위 인기작 감성 리포트를 뒤에서 미리 분석
-          prefetchReports(res.data.slice(0, 10));
-        } else setError(res.error);
-      })
-      .catch((e) => setError(e.message))
-      .finally(() => setLoading(false));
-  }, []);
-
-  // 무한 스크롤 (전체 모드에서만)
-  const loadMore = useCallback(async () => {
-    if (loadingMore || !hasMore || activePlatform !== 'all') return;
-    setLoadingMore(true);
-    try {
-      const nextPage = page + 1;
-      const res = await fetch(`/api/popular?page=${nextPage}`);
-      const data = await res.json();
-      if (data.success && data.data.length > 0) {
-        setMovies((prev) => {
-          // 중복 제거
-          const ids = new Set(prev.map((m) => `${m.mediaType}-${m.id}`));
-          const fresh = data.data.filter((m: AppMovie) => !ids.has(`${m.mediaType}-${m.id}`));
-          return [...prev, ...fresh];
-        });
-        setPage(nextPage);
-        setHasMore(data.hasMore);
-      } else {
-        setHasMore(false);
-      }
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setLoadingMore(false);
-    }
-  }, [page, hasMore, loadingMore, activePlatform]);
-
-  // IntersectionObserver로 스크롤 감지
-  useEffect(() => {
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries[0].isIntersecting && !loadingMore && hasMore && activePlatform === 'all') {
-          loadMore();
-        }
-      },
-      { threshold: 0.1 }
-    );
-
-    if (observerTarget.current) observer.observe(observerTarget.current);
-    return () => observer.disconnect();
-  }, [loadMore, loadingMore, hasMore, activePlatform]);
+    loadTrending(popularUrl).then((data) => {
+      // 상위 인기작 감성 리포트를 뒤에서 미리 분석
+      if (data) prefetchReports(data.slice(0, 10));
+    });
+    loadGenre(popularUrl);
+  }, [loadTrending, loadGenre]);
 
   // 플랫폼 변경
   const handlePlatformChange = async (platform: string) => {
     setActivePlatform(platform);
-    setLoading(true);
-    setError(null);
-    setPage(1);
-    try {
-      const url = platform === 'all' ? '/api/popular?page=1' : `/api/platform?name=${encodeURIComponent(platform)}`;
-      const res = await fetch(url);
-      const data = await res.json();
-      if (data.success) {
-        setMovies(data.data);
-        setHasMore(platform === 'all' ? data.hasMore : false);
-        if (data.data.length === 0) {
-          setError(`${platform}의 작품을 찾을 수 없어요. (한국 OTT는 TMDB 데이터가 부족할 수 있어요)`);
-        }
-      } else setError(data.error);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '알 수 없는 에러');
-    } finally {
-      setLoading(false);
-      if (platform !== 'all') {
-        setTimeout(() => {
-          document.getElementById('trending')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }, 100);
-      }
+    await trending.load(
+      platform === 'all' ? popularUrl : (p) => `/api/platform?name=${encodeURIComponent(platform)}&page=${p}`,
+      `${platform}의 작품을 찾을 수 없어요. (한국 OTT는 TMDB 데이터가 부족할 수 있어요)`
+    );
+    if (platform !== 'all') {
+      setTimeout(() => {
+        document.getElementById('trending')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 100);
     }
   };
 
   // 장르 변경
-  const handleGenreChange = async (genre: string) => {
-    setActiveGenre(genre);
-    setGenreLoading(true);
-    setGenreError(null);
-    try {
-      if (genre === 'all') {
-        setGenreMovies(movies.slice(0, 14));
-        return;
-      }
-      const res = await fetch(`/api/genre?key=${encodeURIComponent(genre)}`);
-      const data = await res.json();
-      if (data.success) {
-        setGenreMovies(data.data.slice(0, 14));
-        if (data.data.length === 0) setGenreError('해당 장르의 작품을 찾을 수 없어요');
-      } else setGenreError(data.error);
-    } catch (e) {
-      setGenreError(e instanceof Error ? e.message : '알 수 없는 에러');
-    } finally {
-      setGenreLoading(false);
-    }
+  const handleGenreChange = (key: string) => {
+    setActiveGenre(key);
+    genre.load(
+      key === 'all' ? popularUrl : (p) => `/api/genre?key=${encodeURIComponent(key)}&page=${p}`,
+      '해당 장르의 작품을 찾을 수 없어요'
+    );
   };
 
   // 검색 자동완성 (디바운싱 200ms)
@@ -294,9 +219,8 @@ export default function HomePage() {
       const res = await fetch(`/api/search?q=${encodeURIComponent(searchQuery)}`);
       const data = await res.json();
       if (data.success) {
-        setMovies(data.data);
+        trending.show(data.data);
         setActivePlatform('all'); // 검색은 플랫폼 무관
-        setHasMore(false);
         setTimeout(() => {
           document.getElementById('trending')?.scrollIntoView({ behavior: 'smooth' });
         }, 100);
@@ -402,6 +326,7 @@ export default function HomePage() {
       const data = await res.json();
       if (!data.success) throw new Error(data.error);
       setReviews((prev) => [toUserReview(data.data), ...prev]);
+      setEditTokens(saveEditToken(String(data.data.id), data.editToken));
     } catch (e) {
       console.error('리뷰 등록 실패:', e);
       alert('리뷰 등록에 실패했어요. 잠시 후 다시 시도해주세요.');
@@ -526,7 +451,7 @@ export default function HomePage() {
       <section id="trending" className="container-x section">
         <div className="section-head">
           <h2 className="section-title">{activePlatform === 'all' ? '지금 인기 있는 작품' : `${activePlatform} 인기 작품`}</h2>
-          <span className="section-meta">{movies.length}편</span>
+          <span className="section-meta">{trending.visibleItems.length}편</span>
         </div>
 
         <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1 mb-7 -mx-1 px-1">
@@ -534,7 +459,7 @@ export default function HomePage() {
             <button
               key={p.value}
               onClick={() => handlePlatformChange(p.value)}
-              disabled={loading}
+              disabled={trending.loading}
               className="chip"
               data-active={activePlatform === p.value}
             >
@@ -543,9 +468,9 @@ export default function HomePage() {
           ))}
         </div>
 
-        {error && <Notice>{error}</Notice>}
+        {trending.error && <Notice>{trending.error}</Notice>}
 
-        {loading && (
+        {trending.loading && (
           <div className="poster-grid">
             {Array.from({ length: 12 }).map((_, i) => (
               <div key={i} className="skeleton aspect-[2/3]" />
@@ -553,24 +478,14 @@ export default function HomePage() {
           </div>
         )}
 
-        {!loading && !error && (
+        {!trending.loading && !trending.error && (
           <>
             <div className="poster-grid">
-              {movies.map((m) => (
+              {trending.visibleItems.map((m) => (
                 <MovieCard key={`${m.mediaType}-${m.id}`} movie={m} onClick={() => openDetail(m)} isWishlisted={isWishlisted(m)} onToggleWishlist={() => toggleWishlist(m)} />
               ))}
             </div>
-
-            {/* 무한 스크롤 트리거 */}
-            {activePlatform === 'all' && hasMore && (
-              <div ref={observerTarget} className="mt-10 flex justify-center py-4 text-sm" style={{ color: 'var(--txt3)' }}>
-                {loadingMore ? <span className="inline-flex items-center gap-2"><span className="spinner" /> 불러오는 중</span> : '스크롤하면 더 불러옵니다'}
-              </div>
-            )}
-
-            {activePlatform === 'all' && !hasMore && movies.length > 0 && (
-              <div className="mt-10 text-center py-4 text-sm" style={{ color: 'var(--txt3)' }}>마지막 작품입니다</div>
-            )}
+            <ShowMore list={trending} />
           </>
         )}
       </section>
@@ -586,7 +501,7 @@ export default function HomePage() {
             <button
               key={g.value}
               onClick={() => handleGenreChange(g.value)}
-              disabled={genreLoading}
+              disabled={genre.loading}
               className="chip"
               data-active={activeGenre === g.value}
             >
@@ -595,9 +510,9 @@ export default function HomePage() {
           ))}
         </div>
 
-        {genreError && <Notice>{genreError}</Notice>}
+        {genre.error && <Notice>{genre.error}</Notice>}
 
-        {genreLoading && (
+        {genre.loading && (
           <div className="poster-grid">
             {Array.from({ length: 12 }).map((_, i) => (
               <div key={i} className="skeleton aspect-[2/3]" />
@@ -605,12 +520,15 @@ export default function HomePage() {
           </div>
         )}
 
-        {!genreLoading && !genreError && (
-          <div className="poster-grid">
-            {genreMovies.slice(0, 12).map((m) => (
-              <MovieCard key={`g-${m.mediaType}-${m.id}`} movie={m} onClick={() => openDetail(m)} isWishlisted={isWishlisted(m)} onToggleWishlist={() => toggleWishlist(m)} />
-            ))}
-          </div>
+        {!genre.loading && !genre.error && (
+          <>
+            <div className="poster-grid">
+              {genre.visibleItems.map((m) => (
+                <MovieCard key={`g-${m.mediaType}-${m.id}`} movie={m} onClick={() => openDetail(m)} isWishlisted={isWishlisted(m)} onToggleWishlist={() => toggleWishlist(m)} />
+              ))}
+            </div>
+            <ShowMore list={genre} />
+          </>
         )}
       </section>
 
@@ -811,16 +729,6 @@ export default function HomePage() {
 
           {/* 통계 + 리뷰 목록 */}
           <div className="min-w-0">
-            {reviews.length > 0 && (
-              <div className="mb-8">
-                <SentimentChart
-                  positive={reviews.filter((r) => r.senClass === 'pos').length}
-                  negative={reviews.filter((r) => r.senClass === 'neg').length}
-                  neutral={reviews.filter((r) => r.senClass === 'neu').length}
-                />
-              </div>
-            )}
-
             {reviews.length === 0 ? (
               <div className="py-20 text-center text-sm rounded-lg" style={{ color: 'var(--txt3)', border: '1px dashed var(--border2)' }}>
                 아직 작성된 리뷰가 없습니다.<br />첫 리뷰를 남겨보세요.
@@ -828,7 +736,16 @@ export default function HomePage() {
             ) : (
               <div className="flex flex-col gap-3">
                 {reviews.map((rv) => (
-                  <ReviewCard key={rv.id} rv={rv} />
+                  <ReviewCard
+                    key={rv.id}
+                    rv={rv}
+                    editToken={editTokens[rv.id]}
+                    onUpdated={(updated) => setReviews((prev) => prev.map((r) => (r.id === updated.id ? updated : r)))}
+                    onDeleted={() => {
+                      setReviews((prev) => prev.filter((r) => r.id !== rv.id));
+                      setEditTokens(removeEditToken(rv.id));
+                    }}
+                  />
                 ))}
               </div>
             )}
@@ -921,6 +838,21 @@ export default function HomePage() {
   );
 }
 
+// 작품 목록 아래 더보기 버튼 (더 없으면 안내 문구)
+function ShowMore({ list }: { list: ReturnType<typeof usePagedMovies> }) {
+  if (list.canShowMore) {
+    return (
+      <div className="mt-10 flex justify-center">
+        <button onClick={list.showMore} disabled={list.loadingMore} className="btn btn-ghost" style={{ height: 44, minWidth: 160 }}>
+          {list.loadingMore ? (<><span className="spinner" /> 불러오는 중</>) : '더보기'}
+        </button>
+      </div>
+    );
+  }
+  if (list.items.length <= PAGE_SIZE) return null;
+  return <div className="mt-10 text-center py-4 text-sm" style={{ color: 'var(--txt3)' }}>마지막 작품입니다</div>;
+}
+
 function Notice({ children }: { children: React.ReactNode }) {
   return (
     <div className="px-4 py-3.5 rounded-md text-sm mb-6" style={{ background: 'var(--card)', border: '1px solid var(--border)', borderLeft: '3px solid var(--neg)', color: 'var(--txt2)' }}>
@@ -931,9 +863,115 @@ function Notice({ children }: { children: React.ReactNode }) {
 
 const SENTIMENT_COLOR: Record<string, string> = { pos: 'var(--pos)', neu: 'var(--neu)', neg: 'var(--neg)' };
 
-function ReviewCard({ rv }: { rv: UserReview }) {
+function ReviewCard({
+  rv,
+  editToken,
+  onUpdated,
+  onDeleted,
+}: {
+  rv: UserReview;
+  editToken?: string; // 있으면 내가 쓴 리뷰 → 수정·삭제 가능
+  onUpdated: (r: UserReview) => void;
+  onDeleted: () => void;
+}) {
   const [revealed, setRevealed] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [form, setForm] = useState({ title: rv.title, text: rv.text, rating: rv.rating, spoiler: rv.spoiler });
   const hidden = rv.spoiler && !revealed;
+
+  const request = async (method: 'PATCH' | 'DELETE', body?: object) => {
+    const res = await fetch(`/api/reviews/${rv.id}`, {
+      method,
+      headers: { 'Content-Type': 'application/json', 'X-Edit-Token': editToken ?? '' },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const data = await res.json();
+    if (!data.success) throw new Error(data.error);
+    return data;
+  };
+
+  const handleSave = async () => {
+    if (!form.title.trim() || form.text.trim().length < 10) {
+      alert('제목과 10자 이상의 감상을 입력해주세요!');
+      return;
+    }
+    setBusy(true);
+    try {
+      const data = await request('PATCH', form);
+      onUpdated(toUserReview(data.data));
+      setEditing(false);
+    } catch (e) {
+      alert(e instanceof Error ? e.message : '수정에 실패했어요.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!confirm('이 리뷰를 삭제할까요? 삭제한 리뷰는 되돌릴 수 없습니다.')) return;
+    setBusy(true);
+    try {
+      await request('DELETE');
+      onDeleted();
+    } catch (e) {
+      alert(e instanceof Error ? e.message : '삭제에 실패했어요.');
+      setBusy(false);
+    }
+  };
+
+  if (editing) {
+    return (
+      <article className="surface p-5">
+        <div className="text-xs truncate mb-3" style={{ color: 'var(--txt3)' }}>{rv.movieTitle} · 리뷰 수정</div>
+        <input
+          type="text"
+          value={form.title}
+          onChange={(e) => setForm({ ...form, title: e.target.value })}
+          className="field"
+          aria-label="제목"
+        />
+        <div className="flex gap-1 mt-3" role="radiogroup" aria-label="별점">
+          {[1, 2, 3, 4, 5].map((i) => (
+            <button
+              key={i}
+              onClick={() => setForm({ ...form, rating: i })}
+              className="cursor-pointer p-0.5"
+              style={{ color: i <= form.rating ? 'var(--gold)' : 'var(--txt3)' }}
+              role="radio"
+              aria-checked={form.rating === i}
+              aria-label={`${i}점`}
+            >
+              <StarIcon size={20} filled={i <= form.rating} />
+            </button>
+          ))}
+        </div>
+        <textarea
+          value={form.text}
+          onChange={(e) => setForm({ ...form, text: e.target.value })}
+          maxLength={500}
+          className="field resize-y mt-3"
+          style={{ minHeight: 100 }}
+          aria-label="감상"
+        />
+        <label className="flex items-center gap-2 mt-3 cursor-pointer select-none text-sm" style={{ color: 'var(--txt2)' }}>
+          <input
+            type="checkbox"
+            checked={form.spoiler}
+            onChange={(e) => setForm({ ...form, spoiler: e.target.checked })}
+            style={{ accentColor: 'var(--gold)', width: 15, height: 15 }}
+          />
+          스포일러 포함
+        </label>
+        <div className="flex justify-end gap-2 mt-4">
+          <button onClick={() => setEditing(false)} disabled={busy} className="btn btn-ghost" style={{ height: 36 }}>취소</button>
+          <button onClick={handleSave} disabled={busy} className="btn btn-primary" style={{ height: 36 }}>
+            {busy ? (<><span className="spinner" /> 감성 분석 중</>) : '저장'}
+          </button>
+        </div>
+      </article>
+    );
+  }
 
   return (
     <article className="surface p-5">
@@ -979,6 +1017,21 @@ function ReviewCard({ rv }: { rv: UserReview }) {
             <span>·</span>
             <span>{rv.time.replace('익명 · ', '')}</span>
             {rv.spoiler && (<><span>·</span><span>스포일러</span></>)}
+            {editToken && (
+              <span className="ml-auto flex gap-3 flex-shrink-0">
+                <button
+                  onClick={() => {
+                    setForm({ title: rv.title, text: rv.text, rating: rv.rating, spoiler: rv.spoiler });
+                    setEditing(true);
+                  }}
+                  disabled={busy}
+                  className="link-muted"
+                >
+                  수정
+                </button>
+                <button onClick={handleDelete} disabled={busy} className="link-muted">삭제</button>
+              </span>
+            )}
           </div>
         </div>
       </div>
