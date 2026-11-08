@@ -1,26 +1,297 @@
+@import url("https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css");
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  /* 배경 — 푸른기 없는 뉴트럴 블랙 */
+  --bg: #0b0b0c;
+  --bg2: #111112;
+  --card: #161617;
+  --card-hover: #1c1c1e;
+
+  /* 포인트 컬러 — 골드는 강조에만 사용 */
+  --gold: #d4af37;
+  --gold-hover: #e0bf52;
+  --gold-soft: rgba(212, 175, 55, 0.1);
+
+  /* 텍스트 */
+  --txt: #f2f0eb;
+  --txt2: #a3a09a;
+  --txt3: #6c6a66;
+
+  /* 구분선 — 기본은 뉴트럴, 강조할 때만 골드 */
+  --border: rgba(255, 255, 255, 0.07);
+  --border2: rgba(255, 255, 255, 0.14);
+  --border-gold: rgba(212, 175, 55, 0.45);
+
+  /* 감성 색상 — 채도를 낮춰 골드와 충돌하지 않게 */
+  --pos: #6fbf8b;
+  --neu: #8d8a84;
+  --neg: #d9776f;
+
+  --radius: 8px;
 }
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+html {
+  scroll-behavior: smooth;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+  background: var(--bg);
+  color: var(--txt);
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+  letter-spacing: -0.01em;
+}
+
+::selection {
+  background: var(--gold);
+  color: #0b0b0c;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+}
+::-webkit-scrollbar-track {
+  background: var(--bg);
+}
+::-webkit-scrollbar-thumb {
+  background: #2a2a2c;
+  border-radius: 4px;
+}
+
+@layer components {
+/* ───────── 레이아웃 ───────── */
+.container-x {
+  width: 100%;
+  max-width: 1280px;
+  margin: 0 auto;
+  padding-left: 24px;
+  padding-right: 24px;
+}
+
+.section {
+  padding-top: 72px;
+  padding-bottom: 8px;
+}
+
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 24px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.section-title {
+  font-size: 1.375rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.section-meta {
+  font-size: 0.8125rem;
+  color: var(--txt3);
+}
+
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--gold);
+}
+
+.poster-grid {
+  display: grid;
+  gap: 28px 18px;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+}
+
+@media (max-width: 640px) {
+  .container-x {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+  .section {
+    padding-top: 52px;
+  }
+  .poster-grid {
+    gap: 22px 12px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* ───────── 표면 ───────── */
+.surface {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+/* ───────── 버튼 ───────── */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 18px;
+  border-radius: 6px;
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s, border-color 0.15s, color 0.15s;
+  white-space: nowrap;
+}
+.btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+.btn-primary {
+  background: var(--gold);
+  color: #0b0b0c;
+  border: 1px solid var(--gold);
+}
+.btn-primary:hover:not(:disabled) {
+  background: var(--gold-hover);
+  border-color: var(--gold-hover);
+}
+.btn-ghost {
+  background: transparent;
+  color: var(--txt2);
+  border: 1px solid var(--border2);
+}
+.btn-ghost:hover:not(:disabled) {
+  color: var(--txt);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+/* 필터용 텍스트 탭 */
+.chip {
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 6px;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--txt2);
+  background: transparent;
+  border: 1px solid var(--border);
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s, background-color 0.15s;
+  white-space: nowrap;
+}
+.chip:hover:not(:disabled) {
+  color: var(--txt);
+  border-color: var(--border2);
+}
+.chip[data-active="true"] {
+  color: var(--gold);
+  border-color: var(--border-gold);
+  background: var(--gold-soft);
+}
+.chip:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+/* ───────── 입력 ───────── */
+.field {
+  width: 100%;
+  background: var(--bg2);
+  border: 1px solid var(--border2);
+  border-radius: 6px;
+  color: var(--txt);
+  font-size: 0.875rem;
+  padding: 11px 14px;
+  outline: none;
+  transition: border-color 0.15s;
+}
+.field::placeholder {
+  color: var(--txt3);
+}
+.field:focus {
+  border-color: var(--border-gold);
+}
+
+.label {
+  display: block;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--txt2);
+  margin-bottom: 8px;
+}
+
+/* ───────── 기타 ───────── */
+.dropdown {
+  background: var(--card);
+  border: 1px solid var(--border2);
+  border-radius: var(--radius);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+}
+.dropdown-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--border);
+}
+.dropdown-item:last-child {
+  border-bottom: none;
+}
+.dropdown-item:hover {
+  background: var(--card-hover);
+}
+
+.link-muted {
+  color: var(--txt3);
+  cursor: pointer;
+  transition: color 0.15s;
+}
+.link-muted:hover {
+  color: var(--txt);
+}
+
+.spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  animation: spin 0.8s linear infinite;
+}
+
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.animate-fade-in {
+  animation: fadeIn 0.3s ease;
+}
+
+.skeleton {
+  background: var(--card);
+  border-radius: 6px;
+  animation: skeleton 1.4s ease-in-out infinite;
+}
+@keyframes skeleton {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
+}
+
+/* 가로 스크롤 필터 행 — 스크롤바 숨김 */
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }

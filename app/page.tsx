@@ -1,65 +1,1129 @@
-import Image from "next/image";
+"use client";
 
-export default function Home() {
+import { useState, useEffect, useRef, useCallback } from "react";
+import Image from "next/image";
+import { AppMovie } from "@/lib/tmdb";
+import SentimentChart from "@/components/SentimentChart";
+import SentimentReport from "@/components/SentimentReport";
+import { prefetchReports } from "@/lib/prefetchReport";
+import MovieCard from "@/components/MovieCard";
+import ProfanityText from "@/components/ProfanityText";
+import { findProfanity } from "@/lib/profanity";
+import { CloseIcon, SearchIcon, StarIcon, Stars, UserIcon } from "@/components/icons";
+
+const PLATFORMS = [
+  { name: '전체', value: 'all' },
+  { name: 'Netflix', value: 'Netflix' },
+  { name: 'Disney+', value: 'Disney+' },
+  { name: '왓챠', value: '왓챠' },
+  { name: '웨이브', value: '웨이브' },
+  { name: 'Apple TV+', value: 'Apple TV+' },
+];
+
+const GENRES = [
+  { name: '전체', value: 'all' },
+  { name: '액션', value: 'action' },
+  { name: '드라마', value: 'drama' },
+  { name: '코미디', value: 'comedy' },
+  { name: '스릴러', value: 'thriller' },
+  { name: 'SF', value: 'sf' },
+  { name: '로맨스', value: 'romance' },
+  { name: '판타지', value: 'fantasy' },
+  { name: '공포', value: 'horror' },
+];
+
+interface MovieDetail {
+  id: string;
+  title: string;
+  titleEn?: string;
+  overview: string;
+  posterUrl: string;
+  backdropUrl?: string;
+  score: string;
+  voteCount: number;
+  year: string;
+  mediaType: "movie" | "tv";
+  director: string;
+  cast: { name: string; character: string; profile: string | null }[];
+  genres: string[];
+  runtime?: number;
+  platform: string;
+}
+
+interface UserReview {
+  id: string;
+  uuid: string;
+  movieId: string;
+  movieTitle: string;
+  moviePoster: string;
+  moviePlatform: string;
+  title: string;
+  text: string;
+  rating: number;
+  sentiment: string;
+  senClass: string;
+  time: string;
+  spoiler: boolean;
+}
+
+const INITIAL_REVIEWS: UserReview[] = [];
+
+// 서버(/api/reviews) 리뷰 → 화면용 리뷰
+interface ServerReview extends Omit<UserReview, 'id' | 'time'> {
+  id: number;
+  createdAt: string;
+}
+
+function toUserReview(r: ServerReview): UserReview {
+  return { ...r, id: String(r.id), time: '익명 · ' + timeAgo(r.createdAt) };
+}
+
+function timeAgo(iso: string) {
+  const sec = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
+  if (sec < 60) return '방금 전';
+  if (sec < 3600) return `${Math.floor(sec / 60)}분 전`;
+  if (sec < 86400) return `${Math.floor(sec / 3600)}시간 전`;
+  if (sec < 86400 * 30) return `${Math.floor(sec / 86400)}일 전`;
+  return new Date(iso).toLocaleDateString('ko-KR');
+}
+
+export default function HomePage() {
+  // 트렌딩 / 메인
+  const [movies, setMovies] = useState<AppMovie[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [activePlatform, setActivePlatform] = useState('all');
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const observerTarget = useRef<HTMLDivElement>(null);
+
+  // 장르
+  const [genreMovies, setGenreMovies] = useState<AppMovie[]>([]);
+  const [genreLoading, setGenreLoading] = useState(false);
+  const [genreError, setGenreError] = useState<string | null>(null);
+  const [activeGenre, setActiveGenre] = useState('all');
+
+  // 검색 + 자동완성
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searching, setSearching] = useState(false);
+  const [suggestions, setSuggestions] = useState<AppMovie[]>([]);
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const suggestTimer = useRef<NodeJS.Timeout | null>(null);
+
+  // 상세 모달
+  const [detailMovie, setDetailMovie] = useState<MovieDetail | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+
+  // 리뷰 게시판
+  const [reviews, setReviews] = useState<UserReview[]>(INITIAL_REVIEWS);
+  const [selectedMovie, setSelectedMovie] = useState<AppMovie | null>(null);
+  const [reviewForm, setReviewForm] = useState({ title: '', text: '', rating: 0, spoiler: false });
+  const [showReviewToast, setShowReviewToast] = useState(false);
+  const [analyzing, setAnalyzing] = useState(false);
+
+  // 감성 점수 기반 추천 결과
+  const [recommendations, setRecommendations] = useState<any[]>([]);
+
+  // 작품 선택 자동완성 (리뷰 게시판용)
+  const [movieSearchQuery, setMovieSearchQuery] = useState('');
+  const [movieSuggestions, setMovieSuggestions] = useState<AppMovie[]>([]);
+  const [showMovieSuggest, setShowMovieSuggest] = useState(false);
+  const movieSuggestTimer = useRef<NodeJS.Timeout | null>(null);
+
+  // 2번 — 보고싶다(위시리스트) 상태. key = "mediaType-id"
+  const [wishlist, setWishlist] = useState<Record<string, AppMovie>>({});
+
+  const toggleWishlist = (m: AppMovie) => {
+    const key = `${m.mediaType}-${m.id}`;
+    setWishlist((prev) => {
+      const next = { ...prev };
+      if (next[key]) delete next[key];
+      else next[key] = m;
+      return next;
+    });
+  };
+
+  const isWishlisted = (m: AppMovie) => !!wishlist[`${m.mediaType}-${m.id}`];
+
+  // 저장된 리뷰 불러오기
+  useEffect(() => {
+    fetch('/api/reviews')
+      .then((r) => r.json())
+      .then((data) => {
+        if (data.success) setReviews(data.data.map(toUserReview));
+      })
+      .catch((e) => console.error('리뷰 불러오기 실패:', e));
+  }, []);
+
+  // 초기 로딩
+  useEffect(() => {
+    fetch("/api/popular?page=1")
+      .then((r) => r.json())
+      .then((res) => {
+        if (res.success) {
+          setMovies(res.data);
+          setGenreMovies(res.data.slice(0, 14));
+          setHasMore(res.hasMore);
+          // 상위 인기작 감성 리포트를 뒤에서 미리 분석
+          prefetchReports(res.data.slice(0, 10));
+        } else setError(res.error);
+      })
+      .catch((e) => setError(e.message))
+      .finally(() => setLoading(false));
+  }, []);
+
+  // 무한 스크롤 (전체 모드에서만)
+  const loadMore = useCallback(async () => {
+    if (loadingMore || !hasMore || activePlatform !== 'all') return;
+    setLoadingMore(true);
+    try {
+      const nextPage = page + 1;
+      const res = await fetch(`/api/popular?page=${nextPage}`);
+      const data = await res.json();
+      if (data.success && data.data.length > 0) {
+        setMovies((prev) => {
+          // 중복 제거
+          const ids = new Set(prev.map((m) => `${m.mediaType}-${m.id}`));
+          const fresh = data.data.filter((m: AppMovie) => !ids.has(`${m.mediaType}-${m.id}`));
+          return [...prev, ...fresh];
+        });
+        setPage(nextPage);
+        setHasMore(data.hasMore);
+      } else {
+        setHasMore(false);
+      }
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [page, hasMore, loadingMore, activePlatform]);
+
+  // IntersectionObserver로 스크롤 감지
+  useEffect(() => {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0].isIntersecting && !loadingMore && hasMore && activePlatform === 'all') {
+          loadMore();
+        }
+      },
+      { threshold: 0.1 }
+    );
+
+    if (observerTarget.current) observer.observe(observerTarget.current);
+    return () => observer.disconnect();
+  }, [loadMore, loadingMore, hasMore, activePlatform]);
+
+  // 플랫폼 변경
+  const handlePlatformChange = async (platform: string) => {
+    setActivePlatform(platform);
+    setLoading(true);
+    setError(null);
+    setPage(1);
+    try {
+      const url = platform === 'all' ? '/api/popular?page=1' : `/api/platform?name=${encodeURIComponent(platform)}`;
+      const res = await fetch(url);
+      const data = await res.json();
+      if (data.success) {
+        setMovies(data.data);
+        setHasMore(platform === 'all' ? data.hasMore : false);
+        if (data.data.length === 0) {
+          setError(`${platform}의 작품을 찾을 수 없어요. (한국 OTT는 TMDB 데이터가 부족할 수 있어요)`);
+        }
+      } else setError(data.error);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '알 수 없는 에러');
+    } finally {
+      setLoading(false);
+      if (platform !== 'all') {
+        setTimeout(() => {
+          document.getElementById('trending')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 100);
+      }
+    }
+  };
+
+  // 장르 변경
+  const handleGenreChange = async (genre: string) => {
+    setActiveGenre(genre);
+    setGenreLoading(true);
+    setGenreError(null);
+    try {
+      if (genre === 'all') {
+        setGenreMovies(movies.slice(0, 14));
+        return;
+      }
+      const res = await fetch(`/api/genre?key=${encodeURIComponent(genre)}`);
+      const data = await res.json();
+      if (data.success) {
+        setGenreMovies(data.data.slice(0, 14));
+        if (data.data.length === 0) setGenreError('해당 장르의 작품을 찾을 수 없어요');
+      } else setGenreError(data.error);
+    } catch (e) {
+      setGenreError(e instanceof Error ? e.message : '알 수 없는 에러');
+    } finally {
+      setGenreLoading(false);
+    }
+  };
+
+  // 검색 자동완성 (디바운싱 200ms)
+  useEffect(() => {
+    if (suggestTimer.current) clearTimeout(suggestTimer.current);
+    if (!searchQuery.trim()) {
+      setSuggestions([]);
+      return;
+    }
+    suggestTimer.current = setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/autocomplete?q=${encodeURIComponent(searchQuery)}`);
+        const data = await res.json();
+        if (data.success) setSuggestions(data.data);
+      } catch (e) {
+        console.error(e);
+      }
+    }, 200);
+  }, [searchQuery]);
+
+  // 메인 검색
+  const handleSearch = async () => {
+    if (!searchQuery.trim()) return;
+    setSearching(true);
+    setShowSuggestions(false);
+    try {
+      const res = await fetch(`/api/search?q=${encodeURIComponent(searchQuery)}`);
+      const data = await res.json();
+      if (data.success) {
+        setMovies(data.data);
+        setActivePlatform('all'); // 검색은 플랫폼 무관
+        setHasMore(false);
+        setTimeout(() => {
+          document.getElementById('trending')?.scrollIntoView({ behavior: 'smooth' });
+        }, 100);
+      }
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  // 자동완성 항목 클릭
+  const handleSuggestionClick = (m: AppMovie) => {
+    setSearchQuery(m.title);
+    setShowSuggestions(false);
+    openDetail(m);
+  };
+
+  // 작품 상세 모달
+  const openDetail = async (m: AppMovie) => {
+    setDetailLoading(true);
+    setDetailMovie(null);
+    try {
+      const res = await fetch(`/api/detail?id=${m.id}&type=${m.mediaType}`);
+      const data = await res.json();
+      if (data.success) setDetailMovie(data.data);
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setDetailLoading(false);
+    }
+  };
+
+  // 리뷰 게시판 — 작품 선택 자동완성
+  useEffect(() => {
+    if (movieSuggestTimer.current) clearTimeout(movieSuggestTimer.current);
+    if (!movieSearchQuery.trim()) {
+      setMovieSuggestions([]);
+      return;
+    }
+    movieSuggestTimer.current = setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/autocomplete?q=${encodeURIComponent(movieSearchQuery)}`);
+        const data = await res.json();
+        if (data.success) setMovieSuggestions(data.data);
+      } catch (e) {
+        console.error(e);
+      }
+    }, 200);
+  }, [movieSearchQuery]);
+
+  // 작품 선택 (리뷰용)
+  const handleSelectMovieForReview = async (m: AppMovie) => {
+    // 실제 플랫폼 정보 가져오기
+    try {
+      const res = await fetch(`/api/detail?id=${m.id}&type=${m.mediaType}`);
+      const data = await res.json();
+      if (data.success) {
+        setSelectedMovie({
+          ...m,
+          platform: data.data.platform === '정보 없음' ? 'TMDB' : data.data.platform,
+        });
+      } else {
+        setSelectedMovie(m);
+      }
+    } catch {
+      setSelectedMovie(m);
+    }
+    setMovieSearchQuery('');
+    setMovieSuggestions([]);
+    setShowMovieSuggest(false);
+  };
+
+  // 리뷰 작성
+  const handleSubmitReview = async () => {
+    if (!selectedMovie || !reviewForm.title || !reviewForm.text || reviewForm.rating === 0) {
+      alert('작품 선택 및 모든 항목을 입력해주세요!');
+      return;
+    }
+    if (reviewForm.text.length < 10) {
+      alert('감상은 10자 이상 작성해주세요!');
+      return;
+    }
+
+    setAnalyzing(true);
+
+    // 서버에서 AI 감성 분석(HuggingFace → Claude 폴백) 후 DB 저장
+    try {
+      const res = await fetch('/api/reviews', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          movieId: selectedMovie.id,
+          movieTitle: selectedMovie.title,
+          moviePoster: selectedMovie.posterUrl,
+          moviePlatform: selectedMovie.platform,
+          title: reviewForm.title,
+          text: reviewForm.text,
+          rating: reviewForm.rating,
+          spoiler: reviewForm.spoiler,
+        }),
+      });
+      const data = await res.json();
+      if (!data.success) throw new Error(data.error);
+      setReviews((prev) => [toUserReview(data.data), ...prev]);
+    } catch (e) {
+      console.error('리뷰 등록 실패:', e);
+      alert('리뷰 등록에 실패했어요. 잠시 후 다시 시도해주세요.');
+      setAnalyzing(false);
+      return;
+    }
+
+    setSelectedMovie(null);
+    setReviewForm({ title: '', text: '', rating: 0, spoiler: false });
+    setAnalyzing(false);
+    setShowReviewToast(true);
+    setTimeout(() => setShowReviewToast(false), 3000);
+  };
+
+  // 작성 중인 리뷰(제목+감상)의 욕설 개수 — 등록 전에 미리 안내
+  const profanityCount = findProfanity(reviewForm.title).length + findProfanity(reviewForm.text).length;
+
+  const top10 = [...movies].sort((a, b) => parseFloat(b.score) - parseFloat(a.score)).slice(0, 10);
+
+  // 리뷰가 바뀔 때마다 감성 기반 추천 갱신
+  useEffect(() => {
+    if (reviews.length === 0) {
+      setRecommendations([]);
+      return;
+    }
+    fetch('/api/recommend', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        reviews: reviews.map((r) => ({
+          movieId: r.movieId,
+          movieTitle: r.movieTitle,
+          moviePoster: r.moviePoster,
+          moviePlatform: r.moviePlatform,
+          sClass: r.senClass,
+          rating: r.rating,
+        })),
+      }),
+    })
+      .then((res) => res.json())
+      .then((data) => { if (data.success) setRecommendations(data.data); })
+      .catch((e) => console.warn('추천 갱신 실패:', e));
+  }, [reviews]);
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
+    <div className="animate-fade-in" style={{ paddingTop: '64px' }}>
+      {/* HERO */}
+      <section className="container-x" style={{ paddingTop: 'clamp(56px, 10vw, 96px)', paddingBottom: '24px' }}>
+        <div className="eyebrow mb-5">ANONYMOUS OTT REVIEWS</div>
+        <h1 className="font-bold leading-[1.15] tracking-[-0.035em] mb-5" style={{ fontSize: 'clamp(2.2rem, 5.5vw, 3.75rem)' }}>
+          당신의 솔직한<br />한 줄 <span style={{ color: 'var(--gold)' }}>리뷰</span>
+        </h1>
+        <p className="leading-relaxed mb-10 max-w-lg" style={{ fontSize: '1rem', color: 'var(--txt2)' }}>
+          넷플릭스, 디즈니+, 왓챠, 웨이브, Apple TV+의 작품에 로그인 없이 리뷰를 남기세요.
+          쌓인 리뷰는 감성 분석을 거쳐 작품별 평가로 정리됩니다.
+        </p>
+
+        {/* SEARCH BAR */}
+        <div className="relative max-w-2xl">
+          <div className="flex gap-2">
+            <div className="relative flex-1">
+              <span className="absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" style={{ color: 'var(--txt3)' }}>
+                <SearchIcon />
+              </span>
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => { setSearchQuery(e.target.value); setShowSuggestions(true); }}
+                onFocus={() => setShowSuggestions(true)}
+                onBlur={() => setTimeout(() => setShowSuggestions(false), 200)}
+                onKeyDown={(e) => e.key === 'Enter' && handleSearch()}
+                placeholder="작품 제목으로 검색"
+                className="field"
+                style={{ height: 52, paddingLeft: 46, fontSize: '0.95rem', background: 'var(--card)' }}
+              />
+            </div>
+            <button onClick={handleSearch} disabled={searching} className="btn btn-primary" style={{ height: 52, padding: '0 26px' }}>
+              {searching ? <span className="spinner" /> : '검색'}
+            </button>
+          </div>
+
+          {/* AUTOCOMPLETE DROPDOWN */}
+          {showSuggestions && suggestions.length > 0 && (
+            <div className="dropdown absolute left-0 right-0 mt-2 overflow-hidden z-50">
+              {suggestions.map((s) => (
+                <div key={`sug-${s.mediaType}-${s.id}`} onMouseDown={() => handleSuggestionClick(s)} className="dropdown-item">
+                  <div className="relative flex-shrink-0 rounded-sm overflow-hidden" style={{ width: 34, height: 50 }}>
+                    <Image src={s.posterUrl} alt={s.title} fill className="object-cover" sizes="34px" unoptimized />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="font-medium text-sm truncate">{s.title}</div>
+                    <div className="text-xs mt-0.5" style={{ color: 'var(--txt3)' }}>
+                      {s.mediaType === 'tv' ? '시리즈' : '영화'} · {s.year}
+                    </div>
+                  </div>
+                  <div className="inline-flex items-center gap-1 text-sm font-semibold flex-shrink-0" style={{ color: 'var(--txt2)' }}>
+                    <StarIcon size={12} className="text-[var(--gold)]" /> {s.score}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* 보고 싶은 작품 */}
+      {Object.keys(wishlist).length > 0 && (
+        <section id="wishlist" className="container-x section">
+          <div className="section-head">
+            <h2 className="section-title">보고 싶은 작품</h2>
+            <span className="section-meta">{Object.keys(wishlist).length}편</span>
+          </div>
+          <div className="poster-grid">
+            {Object.values(wishlist).map((m) => (
+              <MovieCard key={`w-${m.mediaType}-${m.id}`} movie={m} onClick={() => openDetail(m)} isWishlisted={true} onToggleWishlist={() => toggleWishlist(m)} />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* TRENDING */}
+      <section id="trending" className="container-x section">
+        <div className="section-head">
+          <h2 className="section-title">{activePlatform === 'all' ? '지금 인기 있는 작품' : `${activePlatform} 인기 작품`}</h2>
+          <span className="section-meta">{movies.length}편</span>
+        </div>
+
+        <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1 mb-7 -mx-1 px-1">
+          {PLATFORMS.map((p) => (
+            <button
+              key={p.value}
+              onClick={() => handlePlatformChange(p.value)}
+              disabled={loading}
+              className="chip"
+              data-active={activePlatform === p.value}
+            >
+              {p.name}
+            </button>
+          ))}
+        </div>
+
+        {error && <Notice>{error}</Notice>}
+
+        {loading && (
+          <div className="poster-grid">
+            {Array.from({ length: 12 }).map((_, i) => (
+              <div key={i} className="skeleton aspect-[2/3]" />
+            ))}
+          </div>
+        )}
+
+        {!loading && !error && (
+          <>
+            <div className="poster-grid">
+              {movies.map((m) => (
+                <MovieCard key={`${m.mediaType}-${m.id}`} movie={m} onClick={() => openDetail(m)} isWishlisted={isWishlisted(m)} onToggleWishlist={() => toggleWishlist(m)} />
+              ))}
+            </div>
+
+            {/* 무한 스크롤 트리거 */}
+            {activePlatform === 'all' && hasMore && (
+              <div ref={observerTarget} className="mt-10 flex justify-center py-4 text-sm" style={{ color: 'var(--txt3)' }}>
+                {loadingMore ? <span className="inline-flex items-center gap-2"><span className="spinner" /> 불러오는 중</span> : '스크롤하면 더 불러옵니다'}
+              </div>
+            )}
+
+            {activePlatform === 'all' && !hasMore && movies.length > 0 && (
+              <div className="mt-10 text-center py-4 text-sm" style={{ color: 'var(--txt3)' }}>마지막 작품입니다</div>
+            )}
+          </>
+        )}
+      </section>
+
+      {/* GENRES */}
+      <section id="genres" className="container-x section">
+        <div className="section-head">
+          <h2 className="section-title">장르별 작품</h2>
+        </div>
+
+        <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1 mb-7 -mx-1 px-1">
+          {GENRES.map((g) => (
+            <button
+              key={g.value}
+              onClick={() => handleGenreChange(g.value)}
+              disabled={genreLoading}
+              className="chip"
+              data-active={activeGenre === g.value}
+            >
+              {g.name}
+            </button>
+          ))}
+        </div>
+
+        {genreError && <Notice>{genreError}</Notice>}
+
+        {genreLoading && (
+          <div className="poster-grid">
+            {Array.from({ length: 12 }).map((_, i) => (
+              <div key={i} className="skeleton aspect-[2/3]" />
+            ))}
+          </div>
+        )}
+
+        {!genreLoading && !genreError && (
+          <div className="poster-grid">
+            {genreMovies.slice(0, 12).map((m) => (
+              <MovieCard key={`g-${m.mediaType}-${m.id}`} movie={m} onClick={() => openDetail(m)} isWishlisted={isWishlisted(m)} onToggleWishlist={() => toggleWishlist(m)} />
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* TOP 10 */}
+      <section id="toprated" className="container-x section">
+        <div className="section-head">
+          <h2 className="section-title">평점 TOP 10</h2>
+          <span className="section-meta">TMDB 평점 기준</span>
+        </div>
+
+        <ol className="grid gap-x-10" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 420px), 1fr))' }}>
+          {top10.map((m, i) => (
+            <li key={`${m.mediaType}-${m.id}`}>
+              <button
+                onClick={() => openDetail(m)}
+                className="group w-full flex items-center gap-4 py-3.5 text-left cursor-pointer"
+                style={{ borderBottom: '1px solid var(--border)' }}
+              >
+                <span className="w-7 text-lg font-semibold tabular-nums" style={{ color: i < 3 ? 'var(--gold)' : 'var(--txt3)' }}>
+                  {String(i + 1).padStart(2, '0')}
+                </span>
+                <div className="relative flex-shrink-0 rounded-sm overflow-hidden" style={{ width: 44, height: 66 }}>
+                  <Image src={m.posterUrl} alt={m.title} fill className="object-cover" sizes="44px" unoptimized />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="font-semibold text-[0.95rem] truncate transition-colors group-hover:text-[var(--gold)]">{m.title}</div>
+                  <div className="text-xs mt-1" style={{ color: 'var(--txt3)' }}>
+                    {m.mediaType === 'tv' ? '시리즈' : '영화'} · {m.year}
+                  </div>
+                </div>
+                <div className="inline-flex items-center gap-1 font-semibold tabular-nums" style={{ color: 'var(--txt)' }}>
+                  <StarIcon size={13} className="text-[var(--gold)]" /> {m.score}
+                </div>
+              </button>
+            </li>
+          ))}
+        </ol>
+      </section>
+
+      {/* 감성 기반 추천 */}
+      {recommendations.length > 0 && (
+        <section id="recommend" className="container-x section">
+          <div className="section-head">
+            <h2 className="section-title">리뷰 기반 추천</h2>
+            <span className="section-meta">긍정 리뷰 비율 70% + 평균 별점 30%</span>
+          </div>
+          <ol className="grid gap-x-10" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 420px), 1fr))' }}>
+            {recommendations.map((rec, i) => (
+              <li key={rec.movieId} className="flex items-center gap-4 py-3.5" style={{ borderBottom: '1px solid var(--border)' }}>
+                <span className="w-7 text-lg font-semibold tabular-nums" style={{ color: i < 3 ? 'var(--gold)' : 'var(--txt3)' }}>
+                  {String(i + 1).padStart(2, '0')}
+                </span>
+                <div className="relative flex-shrink-0 rounded-sm overflow-hidden" style={{ width: 44, height: 66 }}>
+                  <Image src={rec.moviePoster} alt={rec.movieTitle} fill className="object-cover" sizes="44px" unoptimized />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="font-semibold text-[0.95rem] truncate">{rec.movieTitle}</div>
+                  <div className="text-xs mt-1" style={{ color: 'var(--txt3)' }}>
+                    긍정 {rec.posRatio}% · 평균 {rec.avgRating}점 · 리뷰 {rec.reviewCount}개
+                  </div>
+                </div>
+                <div className="text-right">
+                  <div className="text-lg font-semibold tabular-nums leading-none" style={{ color: 'var(--gold)' }}>{rec.recommendScore}</div>
+                  <div className="text-[0.7rem] mt-1" style={{ color: 'var(--txt3)' }}>추천도</div>
+                </div>
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
+
+      {/* 리뷰 */}
+      <section id="reviews" className="container-x section" style={{ paddingBottom: '96px' }}>
+        <div className="section-head">
+          <h2 className="section-title">리뷰</h2>
+          <span className="section-meta">전체 {reviews.length}개</span>
+        </div>
+
+        <div className="grid gap-8 lg:grid-cols-[360px_minmax(0,1fr)] items-start">
+          {/* 리뷰 작성 폼 */}
+          <div id="write" className="surface p-6 lg:sticky lg:top-24" style={{ scrollMarginTop: '88px' }}>
+            <div className="text-base font-semibold">리뷰 쓰기</div>
+            <div className="text-xs mt-1 mb-6" style={{ color: 'var(--txt3)' }}>로그인 없이 익명으로 등록됩니다.</div>
+
+            {/* 작품 선택 */}
+            <label className="label">작품</label>
+            {!selectedMovie ? (
+              <div className="relative">
+                <input
+                  type="text"
+                  value={movieSearchQuery}
+                  onChange={(e) => { setMovieSearchQuery(e.target.value); setShowMovieSuggest(true); }}
+                  onFocus={() => setShowMovieSuggest(true)}
+                  onBlur={() => setTimeout(() => setShowMovieSuggest(false), 200)}
+                  placeholder="제목을 검색해서 선택하세요"
+                  className="field"
+                />
+                {showMovieSuggest && movieSuggestions.length > 0 && (
+                  <div className="dropdown absolute left-0 right-0 mt-2 overflow-y-auto z-30" style={{ maxHeight: 320 }}>
+                    {movieSuggestions.map((s) => (
+                      <div key={`msug-${s.mediaType}-${s.id}`} onMouseDown={() => handleSelectMovieForReview(s)} className="dropdown-item">
+                        <div className="relative flex-shrink-0 rounded-sm overflow-hidden" style={{ width: 30, height: 44 }}>
+                          <Image src={s.posterUrl} alt={s.title} fill className="object-cover" sizes="30px" unoptimized />
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="font-medium text-sm truncate">{s.title}</div>
+                          <div className="text-xs mt-0.5" style={{ color: 'var(--txt3)' }}>
+                            {s.mediaType === 'tv' ? '시리즈' : '영화'} · {s.year}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="flex items-center gap-3 p-2.5 rounded-md" style={{ background: 'var(--bg2)', border: '1px solid var(--border2)' }}>
+                <div className="relative flex-shrink-0 rounded-sm overflow-hidden" style={{ width: 36, height: 54 }}>
+                  <Image src={selectedMovie.posterUrl} alt={selectedMovie.title} fill className="object-cover" sizes="36px" unoptimized />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="font-semibold text-sm truncate">{selectedMovie.title}</div>
+                  <div className="text-xs mt-1" style={{ color: 'var(--txt3)' }}>
+                    {selectedMovie.mediaType === 'tv' ? '시리즈' : '영화'} · {selectedMovie.year} · {selectedMovie.platform}
+                  </div>
+                </div>
+                <button onClick={() => setSelectedMovie(null)} className="link-muted text-xs px-2">변경</button>
+              </div>
+            )}
+
+            {selectedMovie && (
+              <>
+                <div className="mt-5">
+                  <label className="label">제목</label>
+                  <input
+                    type="text"
+                    value={reviewForm.title}
+                    onChange={(e) => setReviewForm({ ...reviewForm, title: e.target.value })}
+                    placeholder="한 줄로 표현해보세요"
+                    className="field"
+                  />
+                </div>
+
+                <div className="mt-5">
+                  <label className="label">별점</label>
+                  <div className="flex gap-1" role="radiogroup" aria-label="별점">
+                    {[1, 2, 3, 4, 5].map((i) => (
+                      <button
+                        key={i}
+                        onClick={() => setReviewForm({ ...reviewForm, rating: i })}
+                        className="cursor-pointer p-0.5"
+                        style={{ color: i <= reviewForm.rating ? 'var(--gold)' : 'var(--txt3)' }}
+                        role="radio"
+                        aria-checked={reviewForm.rating === i}
+                        aria-label={`${i}점`}
+                      >
+                        <StarIcon size={24} filled={i <= reviewForm.rating} />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="mt-5">
+                  <label className="label">감상</label>
+                  <textarea
+                    value={reviewForm.text}
+                    onChange={(e) => setReviewForm({ ...reviewForm, text: e.target.value })}
+                    placeholder="10자 이상 자유롭게 작성해주세요"
+                    maxLength={500}
+                    className="field resize-y"
+                    style={{ minHeight: 120 }}
+                  />
+                  <div className="flex justify-between gap-3 text-xs mt-1.5" style={{ color: 'var(--txt3)' }}>
+                    <span style={{ color: 'var(--neg)' }} role="status">
+                      {profanityCount > 0 && `욕설·비속어 ${profanityCount}건이 감지되어 블러 처리된 채로 표시됩니다`}
+                    </span>
+                    <span className="tabular-nums flex-shrink-0">{reviewForm.text.length} / 500</span>
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2 mt-3 cursor-pointer select-none text-sm" style={{ color: 'var(--txt2)' }}>
+                  <input
+                    type="checkbox"
+                    checked={reviewForm.spoiler}
+                    onChange={(e) => setReviewForm({ ...reviewForm, spoiler: e.target.checked })}
+                    style={{ accentColor: 'var(--gold)', width: 15, height: 15 }}
+                  />
+                  스포일러 포함
+                  <span className="text-xs" style={{ color: 'var(--txt3)' }}>(내용이 가려서 표시됩니다)</span>
+                </label>
+
+                <button onClick={handleSubmitReview} disabled={analyzing} className="btn btn-primary w-full mt-6" style={{ height: 44 }}>
+                  {analyzing ? (<><span className="spinner" /> 감성 분석 중</>) : '등록하기'}
+                </button>
+              </>
+            )}
+          </div>
+
+          {/* 통계 + 리뷰 목록 */}
+          <div className="min-w-0">
+            {reviews.length > 0 && (
+              <div className="mb-8">
+                <SentimentChart
+                  positive={reviews.filter((r) => r.senClass === 'pos').length}
+                  negative={reviews.filter((r) => r.senClass === 'neg').length}
+                  neutral={reviews.filter((r) => r.senClass === 'neu').length}
+                />
+              </div>
+            )}
+
+            {reviews.length === 0 ? (
+              <div className="py-20 text-center text-sm rounded-lg" style={{ color: 'var(--txt3)', border: '1px dashed var(--border2)' }}>
+                아직 작성된 리뷰가 없습니다.<br />첫 리뷰를 남겨보세요.
+              </div>
+            ) : (
+              <div className="flex flex-col gap-3">
+                {reviews.map((rv) => (
+                  <ReviewCard key={rv.id} rv={rv} />
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* FOOTER */}
+      <footer style={{ borderTop: '1px solid var(--border)' }}>
+        <div className="container-x py-12 grid gap-10 grid-cols-2 md:grid-cols-[2fr_1fr_1fr]">
+          <div className="col-span-2 md:col-span-1">
+            <div className="text-base font-bold tracking-[0.18em] mb-3" style={{ color: 'var(--gold)' }}>CINELOG</div>
+            <p className="text-[0.82rem] leading-relaxed max-w-xs" style={{ color: 'var(--txt3)' }}>
+              로그인 없이 쓰는 OTT 리뷰.<br />
+              리뷰 감성 분석으로 작품의 실제 평가를 보여줍니다.
+            </p>
+          </div>
+          <div>
+            <h4 className="text-xs font-semibold mb-4" style={{ color: 'var(--txt2)' }}>플랫폼</h4>
+            {PLATFORMS.filter((p) => p.value !== 'all').map((p) => (
+              <button key={p.value} onClick={() => handlePlatformChange(p.value)} className="link-muted block text-[0.82rem] mb-2.5">
+                {p.name}
+              </button>
+            ))}
+          </div>
+          <div>
+            <h4 className="text-xs font-semibold mb-4" style={{ color: 'var(--txt2)' }}>장르</h4>
+            {GENRES.filter((g) => g.value !== 'all').map((g) => (
+              <button
+                key={g.value}
+                onClick={() => {
+                  handleGenreChange(g.value);
+                  setTimeout(() => document.getElementById('genres')?.scrollIntoView({ behavior: 'smooth' }), 100);
+                }}
+                className="link-muted block text-[0.82rem] mb-2.5"
+              >
+                {g.name}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="container-x py-6 text-xs" style={{ color: 'var(--txt3)', borderTop: '1px solid var(--border)' }}>
+          © 2025 CINELOG. 작품 정보 제공: TMDB
+        </div>
+      </footer>
+
+      {/* 상세 모달 */}
+      {(detailLoading || detailMovie) && (
+        <DetailModal
+          loading={detailLoading}
+          movie={detailMovie}
+          onClose={() => setDetailMovie(null)}
+          onWriteReview={(m) => {
+            // 리뷰 작성 폼으로 작품 선택
+            setSelectedMovie({
+              id: m.id,
+              title: m.title,
+              titleEn: m.titleEn,
+              overview: m.overview,
+              posterUrl: m.posterUrl,
+              backdropUrl: m.backdropUrl || '',
+              score: m.score,
+              voteCount: m.voteCount,
+              releaseDate: '',
+              year: m.year,
+              mediaType: m.mediaType,
+              sentiment: '긍정',
+              sClass: 'pos',
+              platform: m.platform === '정보 없음' ? 'TMDB' : m.platform,
+            });
+            setDetailMovie(null);
+            setTimeout(() => {
+              document.getElementById('write')?.scrollIntoView({ behavior: 'smooth' });
+            }, 100);
+          }}
         />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the page.tsx file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
+      )}
+
+      {/* TOAST */}
+      {showReviewToast && (
+        <div
+          className="fixed bottom-6 right-6 left-6 sm:left-auto px-5 py-3.5 rounded-md text-sm font-medium z-[999] animate-fade-in"
+          style={{ background: 'var(--card)', border: '1px solid var(--border2)', borderLeft: '3px solid var(--gold)', boxShadow: '0 12px 32px rgba(0,0,0,0.5)' }}
+          role="status"
+        >
+          리뷰가 등록되었습니다.
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={16}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
+      )}
+    </div>
+  );
+}
+
+function Notice({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="px-4 py-3.5 rounded-md text-sm mb-6" style={{ background: 'var(--card)', border: '1px solid var(--border)', borderLeft: '3px solid var(--neg)', color: 'var(--txt2)' }}>
+      {children}
+    </div>
+  );
+}
+
+const SENTIMENT_COLOR: Record<string, string> = { pos: 'var(--pos)', neu: 'var(--neu)', neg: 'var(--neg)' };
+
+function ReviewCard({ rv }: { rv: UserReview }) {
+  const [revealed, setRevealed] = useState(false);
+  const hidden = rv.spoiler && !revealed;
+
+  return (
+    <article className="surface p-5">
+      <div className="flex items-start gap-3.5">
+        <div className="relative flex-shrink-0 rounded-sm overflow-hidden" style={{ width: 40, height: 60 }}>
+          <Image src={rv.moviePoster} alt={rv.movieTitle} fill className="object-cover" sizes="40px" unoptimized />
         </div>
-      </main>
+        <div className="flex-1 min-w-0">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-xs truncate" style={{ color: 'var(--txt3)' }}>
+                {rv.movieTitle}{rv.moviePlatform && rv.moviePlatform !== 'TMDB' ? ` · ${rv.moviePlatform}` : ''}
+              </div>
+              <div className="font-semibold text-[0.95rem] mt-1 truncate">{hidden ? '스포일러가 포함된 리뷰' : <ProfanityText text={rv.title} />}</div>
+            </div>
+            <Stars value={rv.rating} />
+          </div>
+
+          <div className="relative mt-2">
+            <p
+              className="text-sm leading-relaxed transition-[filter]"
+              style={{ color: 'var(--txt2)', filter: hidden ? 'blur(6px)' : 'none', userSelect: hidden ? 'none' : 'auto' }}
+              aria-hidden={hidden}
+            >
+              <ProfanityText text={rv.text} />
+            </p>
+            {hidden && (
+              <div className="absolute inset-0 flex items-center justify-center">
+                <button onClick={() => setRevealed(true)} className="btn btn-ghost" style={{ height: 32, background: 'var(--card)' }}>
+                  내용 보기
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 mt-3 text-xs" style={{ color: 'var(--txt3)' }}>
+            <span className="inline-flex items-center gap-1.5 font-medium" style={{ color: SENTIMENT_COLOR[rv.senClass] }}>
+              <span className="w-1.5 h-1.5 rounded-full" style={{ background: SENTIMENT_COLOR[rv.senClass] }} />
+              {rv.sentiment}
+            </span>
+            <span>·</span>
+            <span>{rv.uuid}</span>
+            <span>·</span>
+            <span>{rv.time.replace('익명 · ', '')}</span>
+            {rv.spoiler && (<><span>·</span><span>스포일러</span></>)}
+          </div>
+        </div>
+      </div>
+    </article>
+  );
+}
+
+function DetailModal({
+  loading,
+  movie,
+  onClose,
+  onWriteReview,
+}: {
+  loading: boolean;
+  movie: MovieDetail | null;
+  onClose: () => void;
+  onWriteReview: (m: MovieDetail) => void;
+}) {
+  // ESC 로 닫기
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const subHead = 'text-xs font-semibold mb-3 tracking-wide';
+
+  return (
+    <div
+      className="fixed inset-0 z-[300] flex items-center justify-center p-3 sm:p-6 animate-fade-in"
+      style={{ background: 'rgba(0,0,0,0.78)', backdropFilter: 'blur(6px)' }}
+      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+      role="dialog"
+      aria-modal="true"
+    >
+      <div
+        className="relative rounded-lg max-w-4xl w-full max-h-[92vh] overflow-y-auto"
+        style={{ background: 'var(--bg2)', border: '1px solid var(--border2)' }}
+      >
+        <button
+          onClick={onClose}
+          className="absolute top-3 right-3 z-20 w-9 h-9 rounded-md flex items-center justify-center cursor-pointer"
+          style={{ background: 'rgba(11,11,12,0.7)', color: 'var(--txt)' }}
+          aria-label="닫기"
+        >
+          <CloseIcon />
+        </button>
+
+        {loading && (
+          <div className="py-24 flex justify-center">
+            <span className="inline-flex items-center gap-2 text-sm" style={{ color: 'var(--txt2)' }}>
+              <span className="spinner" /> 작품 정보를 불러오는 중
+            </span>
+          </div>
+        )}
+
+        {movie && (
+          <>
+            {movie.backdropUrl && (
+              <div className="relative h-44 sm:h-60 overflow-hidden">
+                <Image src={movie.backdropUrl} alt="" fill className="object-cover opacity-70" unoptimized />
+                <div className="absolute inset-0" style={{ background: 'linear-gradient(to bottom, rgba(17,17,18,0.2) 0%, var(--bg2) 100%)' }} />
+              </div>
+            )}
+
+            <div className="px-5 pb-8 sm:px-8">
+              <div className="flex gap-5 sm:gap-7 mb-8" style={{ marginTop: movie.backdropUrl ? '-72px' : '32px' }}>
+                <div className="relative flex-shrink-0 rounded-md overflow-hidden w-[104px] h-[156px] sm:w-[150px] sm:h-[225px]" style={{ boxShadow: '0 12px 32px rgba(0,0,0,0.6), inset 0 0 0 1px var(--border)' }}>
+                  <Image src={movie.posterUrl} alt={movie.title} fill className="object-cover" sizes="150px" unoptimized />
+                </div>
+
+                <div className="flex-1 min-w-0 self-end pb-1">
+                  <h2 className="text-xl sm:text-[1.75rem] font-bold leading-tight tracking-[-0.02em]">{movie.title}</h2>
+                  {movie.titleEn && movie.titleEn !== movie.title && (
+                    <div className="text-sm mt-1" style={{ color: 'var(--txt3)' }}>{movie.titleEn}</div>
+                  )}
+
+                  <div className="flex items-center gap-x-2.5 gap-y-1 mt-4 flex-wrap text-sm" style={{ color: 'var(--txt2)' }}>
+                    <span className="inline-flex items-center gap-1 font-semibold" style={{ color: 'var(--txt)' }}>
+                      <StarIcon size={14} className="text-[var(--gold)]" /> {movie.score}
+                      <span className="text-xs font-normal" style={{ color: 'var(--txt3)' }}>({movie.voteCount.toLocaleString()})</span>
+                    </span>
+                    <span style={{ color: 'var(--txt3)' }}>·</span>
+                    <span>{movie.year}</span>
+                    <span style={{ color: 'var(--txt3)' }}>·</span>
+                    <span>{movie.mediaType === 'tv' ? '시리즈' : '영화'}</span>
+                    {movie.runtime ? (<><span style={{ color: 'var(--txt3)' }}>·</span><span>{movie.runtime}분</span></>) : null}
+                  </div>
+
+                  {movie.genres.length > 0 && (
+                    <div className="text-sm mt-1.5" style={{ color: 'var(--txt3)' }}>{movie.genres.join(' · ')}</div>
+                  )}
+
+                  {movie.platform && movie.platform !== '정보 없음' && (
+                    <div className="text-sm mt-3">
+                      <span style={{ color: 'var(--gold)' }}>{movie.platform}</span>
+                      <span style={{ color: 'var(--txt3)' }}>에서 시청 가능</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {movie.overview && (
+                <div className="mb-10">
+                  <h3 className={subHead} style={{ color: 'var(--txt3)' }}>줄거리</h3>
+                  <p className="text-[0.92rem] leading-[1.75]" style={{ color: 'var(--txt2)' }}>{movie.overview}</p>
+                </div>
+              )}
+
+              {/* 감성 리포트 */}
+              <SentimentReport key={`${movie.mediaType}-${movie.id}`} id={movie.id} mediaType={movie.mediaType} />
+
+              <div className="mb-10">
+                <h3 className={subHead} style={{ color: 'var(--txt3)' }}>{movie.mediaType === 'tv' ? '제작' : '감독'}</h3>
+                <p className="text-sm" style={{ color: 'var(--txt)' }}>{movie.director}</p>
+              </div>
+
+              {movie.cast.length > 0 && (
+                <div className="mb-10">
+                  <h3 className={subHead} style={{ color: 'var(--txt3)' }}>출연</h3>
+                  <div className="grid gap-x-3 gap-y-5" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(96px, 1fr))' }}>
+                    {movie.cast.map((c) => (
+                      <div key={c.name} className="text-center min-w-0">
+                        <div className="relative mx-auto rounded-full overflow-hidden mb-2 flex items-center justify-center" style={{ width: 64, height: 64, background: 'var(--card)', color: 'var(--txt3)' }}>
+                          {c.profile ? (
+                            <Image src={c.profile} alt={c.name} fill className="object-cover" sizes="64px" unoptimized />
+                          ) : (
+                            <UserIcon />
+                          )}
+                        </div>
+                        <div className="font-medium text-[0.82rem] truncate">{c.name}</div>
+                        {c.character && <div className="text-xs truncate mt-0.5" style={{ color: 'var(--txt3)' }}>{c.character}</div>}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <button onClick={() => onWriteReview(movie)} className="btn btn-primary w-full" style={{ height: 48 }}>
+                이 작품 리뷰 쓰기
+              </button>
+            </div>
+          </>
+        )}
+      </div>
     </div>
   );
 }
