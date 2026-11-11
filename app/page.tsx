@@ -409,26 +409,37 @@ export default function HomePage() {
 
         {/* SEARCH BAR */}
         <div className="relative max-w-2xl">
-          <div className="flex gap-2">
-            <div className="relative flex-1">
-              <span className="absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" style={{ color: 'var(--txt3)' }}>
-                <SearchIcon />
+          <div className="relative">
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => { setSearchQuery(e.target.value); setShowSuggestions(true); }}
+              onFocus={() => setShowSuggestions(true)}
+              onBlur={() => setTimeout(() => setShowSuggestions(false), 200)}
+              onKeyDown={(e) => e.key === 'Enter' && handleSearch()}
+              placeholder="작품 제목으로 검색"
+              className="field"
+              style={{ height: 52, paddingLeft: 18, paddingRight: 56, fontSize: '0.95rem', background: 'var(--card)' }}
+            />
+            {/* 입력창 안 오른쪽 금색 돋보기 — 마우스를 올리면 아래에 '검색' 말풍선 */}
+            <div className="group absolute right-1.5 top-1/2 -translate-y-1/2">
+              <button
+                onClick={handleSearch}
+                disabled={searching}
+                className="w-10 h-10 rounded-md flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--gold-soft)] disabled:cursor-wait"
+                style={{ color: 'var(--gold)' }}
+                aria-label="검색"
+              >
+                {searching ? <span className="spinner" /> : <SearchIcon size={22} />}
+              </button>
+              <span
+                className="pointer-events-none absolute left-1/2 -translate-x-1/2 top-full mt-1.5 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 z-10"
+                style={{ background: '#3a3a3c', color: 'var(--txt)' }}
+                aria-hidden="true"
+              >
+                검색
               </span>
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => { setSearchQuery(e.target.value); setShowSuggestions(true); }}
-                onFocus={() => setShowSuggestions(true)}
-                onBlur={() => setTimeout(() => setShowSuggestions(false), 200)}
-                onKeyDown={(e) => e.key === 'Enter' && handleSearch()}
-                placeholder="작품 제목으로 검색"
-                className="field"
-                style={{ height: 52, paddingLeft: 46, fontSize: '0.95rem', background: 'var(--card)' }}
-              />
             </div>
-            <button onClick={handleSearch} disabled={searching} className="btn btn-primary" style={{ height: 52, padding: '0 26px' }}>
-              {searching ? <span className="spinner" /> : '검색'}
-            </button>
           </div>
 
           {/* AUTOCOMPLETE DROPDOWN */}
