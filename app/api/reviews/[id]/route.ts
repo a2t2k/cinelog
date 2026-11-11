@@ -1,11 +1,11 @@
 // 리뷰 수정·삭제 API — 작성자 본인만 가능 (헤더 X-Edit-Token: 작성 시 받은 수정 토큰)
 // PATCH  /api/reviews/:id  body: { title, text, rating, spoiler } → 감성 분석을 다시 해서 저장
-// DELETE /api/reviews/:id
+// DELETE /api/reviews/:id  → 삭제하면 그 작품의 5분 작성 대기도 풀림 (바로 다시 작성 가능)
 
 import { NextRequest, NextResponse } from "next/server";
-import { deleteReview, updateReview } from "@/lib/db";
+import { deleteReview, getReview, releaseReviewSlot, updateReview } from "@/lib/db";
 import { analyzeSentiment } from "@/lib/sentiment";
-import { checkReviewOwner } from "@/lib/reviewAuth";
+import { checkReviewOwner, getAuthorKey } from "@/lib/reviewAuth";
 import { parseReviewContent } from "@/lib/reviewInput";
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -59,7 +59,10 @@ export async function DELETE(req: NextRequest, ctx: Ctx) {
     const id = await authorize(req, ctx);
     if (id instanceof NextResponse) return id;
 
+    const review = getReview(id);
     deleteReview(id);
+    // 자기 리뷰를 지웠으면 그 작품의 5분 대기를 풀어 바로 다시 쓸 수 있게 (요청한 작성자 본인의 대기만 해제)
+    if (review) releaseReviewSlot(getAuthorKey(req), review.movieId);
     return NextResponse.json({ success: true });
   } catch (error) {
     return NextResponse.json(

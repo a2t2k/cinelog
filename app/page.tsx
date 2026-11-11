@@ -1,13 +1,16 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import Image from "next/image";
 import { AppMovie } from "@/lib/tmdb";
 import SentimentReport from "@/components/SentimentReport";
 import { prefetchReports } from "@/lib/prefetchReport";
 import MovieCard from "@/components/MovieCard";
 import ProfanityText from "@/components/ProfanityText";
-import { findProfanity } from "@/lib/profanity";
+import ReviewFields, { EMPTY_DRAFT, ReviewDraft, validateDraft } from "@/components/ReviewFields";
+import { TurnstileState, useTurnstile } from "@/components/Turnstile";
+import ReleaseCalendar from "@/components/ReleaseCalendar";
+import { OPEN_RELEASE_CALENDAR } from "@/components/Navbar";
 import { loadEditTokens, removeEditToken, saveEditToken } from "@/lib/editTokens";
 import { usePagedMovies } from "@/lib/usePagedMovies";
 import { CloseIcon, SearchIcon, StarIcon, Stars, UserIcon } from "@/components/icons";
@@ -18,6 +21,7 @@ const PLATFORMS = [
   { name: 'Disney+', value: 'Disney+' },
   { name: '왓챠', value: '왓챠' },
   { name: '웨이브', value: '웨이브' },
+  { name: 'TVING', value: 'TVING' },
   { name: 'Apple TV+', value: 'Apple TV+' },
 ];
 
@@ -48,7 +52,9 @@ interface MovieDetail {
   cast: { name: string; character: string; profile: string | null }[];
   genres: string[];
   runtime?: number;
-  platform: string;
+  platform: string; // 구독 플랫폼을 쉼표로 이은 한 줄 (없으면 '정보 없음')
+  platforms: string[]; // 구독으로 시청 가능한 플랫폼 전부
+  rentPlatforms: string[]; // 대여·구매로만 볼 수 있는 플랫폼
 }
 
 interface UserReview {
@@ -68,6 +74,9 @@ interface UserReview {
 }
 
 const INITIAL_REVIEWS: UserReview[] = [];
+
+// 리뷰를 등록할 작품 (게시판에서 고른 AppMovie, 상세 모달의 MovieDetail 모두 해당)
+type ReviewTarget = Pick<AppMovie, 'id' | 'title' | 'posterUrl' | 'platform'>;
 
 // 작품 목록(인기·플랫폼·장르) 한 번에 보여줄 개수
 const PAGE_SIZE = 20;
@@ -113,12 +122,22 @@ export default function HomePage() {
   const [detailMovie, setDetailMovie] = useState<MovieDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
 
+  // 개봉 예정 달력 (내비게이션의 '개봉 예정' 버튼이 이벤트로 엶)
+  const [showCalendar, setShowCalendar] = useState(false);
+  useEffect(() => {
+    const open = () => setShowCalendar(true);
+    window.addEventListener(OPEN_RELEASE_CALENDAR, open);
+    return () => window.removeEventListener(OPEN_RELEASE_CALENDAR, open);
+  }, []);
+
   // 리뷰 게시판
   const [reviews, setReviews] = useState<UserReview[]>(INITIAL_REVIEWS);
   const [selectedMovie, setSelectedMovie] = useState<AppMovie | null>(null);
-  const [reviewForm, setReviewForm] = useState({ title: '', text: '', rating: 0, spoiler: false });
+  const [reviewForm, setReviewForm] = useState<ReviewDraft>(EMPTY_DRAFT);
   const [showReviewToast, setShowReviewToast] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
+  const boardCaptcha = useTurnstile();
+  const [boardError, setBoardError] = useState<string | null>(null); // 리뷰 게시판 등록 실패 안내
 
   // 감성 점수 기반 추천 결과
   const [recommendations, setRecommendations] = useState<any[]>([]);
@@ -294,33 +313,25 @@ export default function HomePage() {
     setShowMovieSuggest(false);
   };
 
-  // 리뷰 작성
-  const handleSubmitReview = async () => {
-    if (!selectedMovie || !reviewForm.title || !reviewForm.text || reviewForm.rating === 0) {
-      alert('작품 선택 및 모든 항목을 입력해주세요!');
-      return;
-    }
-    if (reviewForm.text.length < 10) {
-      alert('감상은 10자 이상 작성해주세요!');
-      return;
-    }
-
-    setAnalyzing(true);
-
-    // 서버에서 AI 감성 분석(HuggingFace → Claude 폴백) 후 DB 저장
+  // 리뷰 등록 (리뷰 게시판·작품 상세 모달 공통) → 실패 시 화면에 보여줄 안내 문구, 성공 시 null
+  // (alert/confirm 같은 브라우저 기본 창은 일부 환경에서 뜨지 않으므로 안내는 폼 안에 표시)
+  // 서버에서 AI 감성 분석(HuggingFace → Claude 폴백) 후 DB 저장
+  // captcha: 해당 폼의 Turnstile — 토큰은 1회용이라 요청을 보낸 뒤에는 성공·실패와 상관없이 새로 발급
+  const createReview = async (movie: ReviewTarget, draft: ReviewDraft, captcha: TurnstileState): Promise<string | null> => {
+    const invalid = validateDraft(draft);
+    if (invalid) return invalid;
+    if (!captcha.token) return '보안 확인이 아직 끝나지 않았어요. 확인 표시가 뜬 뒤 다시 눌러주세요.';
     try {
       const res = await fetch('/api/reviews', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          movieId: selectedMovie.id,
-          movieTitle: selectedMovie.title,
-          moviePoster: selectedMovie.posterUrl,
-          moviePlatform: selectedMovie.platform,
-          title: reviewForm.title,
-          text: reviewForm.text,
-          rating: reviewForm.rating,
-          spoiler: reviewForm.spoiler,
+          movieId: movie.id,
+          movieTitle: movie.title,
+          moviePoster: movie.posterUrl,
+          moviePlatform: movie.platform,
+          ...draft,
+          captchaToken: captcha.token,
         }),
       });
       const data = await res.json();
@@ -328,21 +339,33 @@ export default function HomePage() {
       setReviews((prev) => [toUserReview(data.data), ...prev]);
       setEditTokens(saveEditToken(String(data.data.id), data.editToken));
     } catch (e) {
-      console.error('리뷰 등록 실패:', e);
-      alert('리뷰 등록에 실패했어요. 잠시 후 다시 시도해주세요.');
-      setAnalyzing(false);
-      return;
+      // 5분 대기·보안 확인 실패 등 예상된 거절도 많아 경고로만 남김 (사용자에게는 폼 안에 안내)
+      console.warn('리뷰 등록 실패:', e);
+      // 서버가 알려준 이유 그대로 안내 (예: 같은 작품 5분 대기)
+      return e instanceof Error && e.message ? e.message : '리뷰 등록에 실패했어요. 잠시 후 다시 시도해주세요.';
+    } finally {
+      captcha.reset();
     }
-
-    setSelectedMovie(null);
-    setReviewForm({ title: '', text: '', rating: 0, spoiler: false });
-    setAnalyzing(false);
     setShowReviewToast(true);
     setTimeout(() => setShowReviewToast(false), 3000);
+    return null;
   };
 
-  // 작성 중인 리뷰(제목+감상)의 욕설 개수 — 등록 전에 미리 안내
-  const profanityCount = findProfanity(reviewForm.title).length + findProfanity(reviewForm.text).length;
+  // 리뷰 게시판에서 작성
+  const handleSubmitReview = async () => {
+    if (!selectedMovie) {
+      setBoardError('작품을 선택해주세요!');
+      return;
+    }
+    setAnalyzing(true);
+    const error = await createReview(selectedMovie, reviewForm, boardCaptcha);
+    setBoardError(error);
+    if (!error) {
+      setSelectedMovie(null);
+      setReviewForm(EMPTY_DRAFT);
+    }
+    setAnalyzing(false);
+  };
 
   const top10 = [...movies].sort((a, b) => parseFloat(b.score) - parseFloat(a.score)).slice(0, 10);
 
@@ -380,7 +403,7 @@ export default function HomePage() {
           당신의 솔직한<br />한 줄 <span style={{ color: 'var(--gold)' }}>리뷰</span>
         </h1>
         <p className="leading-relaxed mb-10 max-w-lg" style={{ fontSize: '1rem', color: 'var(--txt2)' }}>
-          넷플릭스, 디즈니+, 왓챠, 웨이브, Apple TV+의 작품에 로그인 없이 리뷰를 남기세요.
+          넷플릭스, 디즈니+, 왓챠, 웨이브, 티빙, Apple TV+의 작품에 로그인 없이 리뷰를 남기세요.
           쌓인 리뷰는 감성 분석을 거쳐 작품별 평가로 정리됩니다.
         </p>
 
@@ -662,64 +685,11 @@ export default function HomePage() {
             {selectedMovie && (
               <>
                 <div className="mt-5">
-                  <label className="label">제목</label>
-                  <input
-                    type="text"
-                    value={reviewForm.title}
-                    onChange={(e) => setReviewForm({ ...reviewForm, title: e.target.value })}
-                    placeholder="한 줄로 표현해보세요"
-                    className="field"
-                  />
+                  <ReviewFields value={reviewForm} onChange={setReviewForm} />
                 </div>
+                <div className="mt-5">{boardCaptcha.widget}</div>
 
-                <div className="mt-5">
-                  <label className="label">별점</label>
-                  <div className="flex gap-1" role="radiogroup" aria-label="별점">
-                    {[1, 2, 3, 4, 5].map((i) => (
-                      <button
-                        key={i}
-                        onClick={() => setReviewForm({ ...reviewForm, rating: i })}
-                        className="cursor-pointer p-0.5"
-                        style={{ color: i <= reviewForm.rating ? 'var(--gold)' : 'var(--txt3)' }}
-                        role="radio"
-                        aria-checked={reviewForm.rating === i}
-                        aria-label={`${i}점`}
-                      >
-                        <StarIcon size={24} filled={i <= reviewForm.rating} />
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="mt-5">
-                  <label className="label">감상</label>
-                  <textarea
-                    value={reviewForm.text}
-                    onChange={(e) => setReviewForm({ ...reviewForm, text: e.target.value })}
-                    placeholder="10자 이상 자유롭게 작성해주세요"
-                    maxLength={500}
-                    className="field resize-y"
-                    style={{ minHeight: 120 }}
-                  />
-                  <div className="flex justify-between gap-3 text-xs mt-1.5" style={{ color: 'var(--txt3)' }}>
-                    <span style={{ color: 'var(--neg)' }} role="status">
-                      {profanityCount > 0 && `욕설·비속어 ${profanityCount}건이 감지되어 블러 처리된 채로 표시됩니다`}
-                    </span>
-                    <span className="tabular-nums flex-shrink-0">{reviewForm.text.length} / 500</span>
-                  </div>
-                </div>
-
-                <label className="flex items-center gap-2 mt-3 cursor-pointer select-none text-sm" style={{ color: 'var(--txt2)' }}>
-                  <input
-                    type="checkbox"
-                    checked={reviewForm.spoiler}
-                    onChange={(e) => setReviewForm({ ...reviewForm, spoiler: e.target.checked })}
-                    style={{ accentColor: 'var(--gold)', width: 15, height: 15 }}
-                  />
-                  스포일러 포함
-                  <span className="text-xs" style={{ color: 'var(--txt3)' }}>(내용이 가려서 표시됩니다)</span>
-                </label>
-
+                <FormMessage message={boardError} />
                 <button onClick={handleSubmitReview} disabled={analyzing} className="btn btn-primary w-full mt-6" style={{ height: 44 }}>
                   {analyzing ? (<><span className="spinner" /> 감성 분석 중</>) : '등록하기'}
                 </button>
@@ -792,35 +762,24 @@ export default function HomePage() {
         </div>
       </footer>
 
+      {/* 개봉 예정 달력 — 작품을 누르면 상세 모달이 달력 위에 뜨고, 닫으면 달력으로 돌아옴 */}
+      {showCalendar && (
+        <ReleaseCalendar
+          onClose={() => setShowCalendar(false)}
+          onSelect={openDetail}
+          paused={detailLoading || detailMovie !== null}
+        />
+      )}
+
       {/* 상세 모달 */}
       {(detailLoading || detailMovie) && (
         <DetailModal
           loading={detailLoading}
           movie={detailMovie}
           onClose={() => setDetailMovie(null)}
-          onWriteReview={(m) => {
-            // 리뷰 작성 폼으로 작품 선택
-            setSelectedMovie({
-              id: m.id,
-              title: m.title,
-              titleEn: m.titleEn,
-              overview: m.overview,
-              posterUrl: m.posterUrl,
-              backdropUrl: m.backdropUrl || '',
-              score: m.score,
-              voteCount: m.voteCount,
-              releaseDate: '',
-              year: m.year,
-              mediaType: m.mediaType,
-              sentiment: '긍정',
-              sClass: 'pos',
-              platform: m.platform === '정보 없음' ? 'TMDB' : m.platform,
-            });
-            setDetailMovie(null);
-            setTimeout(() => {
-              document.getElementById('write')?.scrollIntoView({ behavior: 'smooth' });
-            }, 100);
-          }}
+          onSubmitReview={(m, draft, captcha) =>
+            createReview({ ...m, platform: m.platform === '정보 없음' ? 'TMDB' : m.platform }, draft, captcha)
+          }
         />
       )}
 
@@ -835,6 +794,34 @@ export default function HomePage() {
         </div>
       )}
     </div>
+  );
+}
+
+// 폼 안에 띄우는 안내 문구 (등록·수정·삭제 실패 등). 브라우저 기본 alert 대신 사용
+function FormMessage({ message, className = 'mt-5' }: { message: string | null; className?: string }) {
+  if (!message) return null;
+  return (
+    <p
+      className={`${className} text-sm leading-relaxed px-3.5 py-2.5 rounded-md`}
+      style={{ color: 'var(--neg)', background: 'rgba(217,119,111,0.08)', border: '1px solid rgba(217,119,111,0.25)' }}
+      role="alert"
+    >
+      {message}
+    </p>
+  );
+}
+
+// "Netflix, 왓챠" 처럼 플랫폼 이름만 강조하고 쉼표는 흐리게
+function PlatformNames({ names, color = 'var(--gold)' }: { names: string[]; color?: string }) {
+  return (
+    <>
+      {names.map((name, i) => (
+        <span key={name}>
+          {i > 0 && <span style={{ color: 'var(--txt3)' }}>, </span>}
+          <span style={{ color }}>{name}</span>
+        </span>
+      ))}
+    </>
   );
 }
 
@@ -878,6 +865,8 @@ function ReviewCard({
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState({ title: rv.title, text: rv.text, rating: rv.rating, spoiler: rv.spoiler });
+  const [error, setError] = useState<string | null>(null);
+  const [confirmingDelete, setConfirmingDelete] = useState(false); // 삭제 확인 단계 (브라우저 confirm 대신 카드 안에서)
   const hidden = rv.spoiler && !revealed;
 
   const request = async (method: 'PATCH' | 'DELETE', body?: object) => {
@@ -892,30 +881,33 @@ function ReviewCard({
   };
 
   const handleSave = async () => {
-    if (!form.title.trim() || form.text.trim().length < 10) {
-      alert('제목과 10자 이상의 감상을 입력해주세요!');
+    const invalid = validateDraft(form);
+    if (invalid) {
+      setError(invalid);
       return;
     }
     setBusy(true);
+    setError(null);
     try {
       const data = await request('PATCH', form);
       onUpdated(toUserReview(data.data));
       setEditing(false);
     } catch (e) {
-      alert(e instanceof Error ? e.message : '수정에 실패했어요.');
+      setError(e instanceof Error ? e.message : '수정에 실패했어요.');
     } finally {
       setBusy(false);
     }
   };
 
   const handleDelete = async () => {
-    if (!confirm('이 리뷰를 삭제할까요? 삭제한 리뷰는 되돌릴 수 없습니다.')) return;
     setBusy(true);
+    setError(null);
     try {
       await request('DELETE');
       onDeleted();
     } catch (e) {
-      alert(e instanceof Error ? e.message : '삭제에 실패했어요.');
+      setError(e instanceof Error ? e.message : '삭제에 실패했어요.');
+      setConfirmingDelete(false);
       setBusy(false);
     }
   };
@@ -924,45 +916,8 @@ function ReviewCard({
     return (
       <article className="surface p-5">
         <div className="text-xs truncate mb-3" style={{ color: 'var(--txt3)' }}>{rv.movieTitle} · 리뷰 수정</div>
-        <input
-          type="text"
-          value={form.title}
-          onChange={(e) => setForm({ ...form, title: e.target.value })}
-          className="field"
-          aria-label="제목"
-        />
-        <div className="flex gap-1 mt-3" role="radiogroup" aria-label="별점">
-          {[1, 2, 3, 4, 5].map((i) => (
-            <button
-              key={i}
-              onClick={() => setForm({ ...form, rating: i })}
-              className="cursor-pointer p-0.5"
-              style={{ color: i <= form.rating ? 'var(--gold)' : 'var(--txt3)' }}
-              role="radio"
-              aria-checked={form.rating === i}
-              aria-label={`${i}점`}
-            >
-              <StarIcon size={20} filled={i <= form.rating} />
-            </button>
-          ))}
-        </div>
-        <textarea
-          value={form.text}
-          onChange={(e) => setForm({ ...form, text: e.target.value })}
-          maxLength={500}
-          className="field resize-y mt-3"
-          style={{ minHeight: 100 }}
-          aria-label="감상"
-        />
-        <label className="flex items-center gap-2 mt-3 cursor-pointer select-none text-sm" style={{ color: 'var(--txt2)' }}>
-          <input
-            type="checkbox"
-            checked={form.spoiler}
-            onChange={(e) => setForm({ ...form, spoiler: e.target.checked })}
-            style={{ accentColor: 'var(--gold)', width: 15, height: 15 }}
-          />
-          스포일러 포함
-        </label>
+        <ReviewFields value={form} onChange={setForm} compact />
+        <FormMessage message={error} className="mt-4" />
         <div className="flex justify-end gap-2 mt-4">
           <button onClick={() => setEditing(false)} disabled={busy} className="btn btn-ghost" style={{ height: 36 }}>취소</button>
           <button onClick={handleSave} disabled={busy} className="btn btn-primary" style={{ height: 36 }}>
@@ -985,7 +940,10 @@ function ReviewCard({
               <div className="text-xs truncate" style={{ color: 'var(--txt3)' }}>
                 {rv.movieTitle}{rv.moviePlatform && rv.moviePlatform !== 'TMDB' ? ` · ${rv.moviePlatform}` : ''}
               </div>
-              <div className="font-semibold text-[0.95rem] mt-1 truncate">{hidden ? '스포일러가 포함된 리뷰' : <ProfanityText text={rv.title} />}</div>
+              {/* 제목은 선택 사항 — 없으면 줄 자체를 생략 */}
+              {(hidden || rv.title) && (
+                <div className="font-semibold text-[0.95rem] mt-1 truncate">{hidden ? '스포일러가 포함된 리뷰' : <ProfanityText text={rv.title} />}</div>
+              )}
             </div>
             <Stars value={rv.rating} />
           </div>
@@ -1022,6 +980,8 @@ function ReviewCard({
                 <button
                   onClick={() => {
                     setForm({ title: rv.title, text: rv.text, rating: rv.rating, spoiler: rv.spoiler });
+                    setError(null);
+                    setConfirmingDelete(false);
                     setEditing(true);
                   }}
                   disabled={busy}
@@ -1029,10 +989,38 @@ function ReviewCard({
                 >
                   수정
                 </button>
-                <button onClick={handleDelete} disabled={busy} className="link-muted">삭제</button>
+                <button onClick={() => setConfirmingDelete(true)} disabled={busy || confirmingDelete} className="link-muted">
+                  삭제
+                </button>
               </span>
             )}
           </div>
+
+          {/* 삭제 확인 (카드 안에서) */}
+          {confirmingDelete && (
+            <div
+              className="mt-3 flex items-center justify-between gap-3 flex-wrap px-3.5 py-2.5 rounded-md text-sm"
+              style={{ background: 'var(--bg2)', border: '1px solid var(--border2)' }}
+              role="alertdialog"
+              aria-label="리뷰 삭제 확인"
+            >
+              <span style={{ color: 'var(--txt2)' }}>이 리뷰를 삭제할까요? 삭제하면 되돌릴 수 없어요.</span>
+              <span className="flex gap-2">
+                <button onClick={() => setConfirmingDelete(false)} disabled={busy} className="btn btn-ghost" style={{ height: 32 }}>
+                  취소
+                </button>
+                <button
+                  onClick={handleDelete}
+                  disabled={busy}
+                  className="btn"
+                  style={{ height: 32, background: 'var(--neg)', color: 'var(--bg)' }}
+                >
+                  {busy ? (<><span className="spinner" /> 삭제 중</>) : '삭제'}
+                </button>
+              </span>
+            </div>
+          )}
+          <FormMessage message={error} className="mt-3" />
         </div>
       </div>
     </article>
@@ -1043,19 +1031,62 @@ function DetailModal({
   loading,
   movie,
   onClose,
-  onWriteReview,
+  onSubmitReview,
 }: {
   loading: boolean;
   movie: MovieDetail | null;
   onClose: () => void;
-  onWriteReview: (m: MovieDetail) => void;
+  onSubmitReview: (m: MovieDetail, draft: ReviewDraft, captcha: TurnstileState) => Promise<string | null>; // 실패 안내 or null
 }) {
+  const captcha = useTurnstile();
+  // 모달 안에서 바로 리뷰 작성
+  const [writing, setWriting] = useState(false);
+  const [draft, setDraft] = useState<ReviewDraft>(EMPTY_DRAFT);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  // 리뷰 등록 후 감성 리포트를 다시 불러오기 위한 번호 (SentimentReport key 에 사용)
+  const [reportVersion, setReportVersion] = useState(0);
+  const formRef = useRef<HTMLDivElement>(null);
+
+  const openForm = () => {
+    setWriting(true);
+    setSubmitted(false);
+    setFormError(null);
+    setTimeout(() => formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+  };
+
+  const handleSubmit = async () => {
+    if (!movie) return;
+    setSubmitting(true);
+    const error = await onSubmitReview(movie, draft, captcha);
+    setFormError(error);
+    if (!error) {
+      setWriting(false);
+      setDraft(EMPTY_DRAFT);
+      setSubmitted(true);
+      setReportVersion((v) => v + 1);
+    }
+    setSubmitting(false);
+  };
+
+  // 작성 중인 리뷰가 있으면 닫기 전에 모달 안에서 확인 (한 번 더 닫으면 그대로 닫힘)
+  const hasDraft = writing && (draft.title.trim() !== '' || draft.text.trim() !== '');
+  const [confirmClose, setConfirmClose] = useState(false);
+  const requestClose = useCallback(() => {
+    if (hasDraft && !confirmClose) {
+      setConfirmClose(true);
+      return;
+    }
+    onClose();
+  }, [hasDraft, confirmClose, onClose]);
+
   // ESC 로 닫기
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && requestClose();
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [requestClose]);
 
   const subHead = 'text-xs font-semibold mb-3 tracking-wide';
 
@@ -1063,7 +1094,7 @@ function DetailModal({
     <div
       className="fixed inset-0 z-[300] flex items-center justify-center p-3 sm:p-6 animate-fade-in"
       style={{ background: 'rgba(0,0,0,0.78)', backdropFilter: 'blur(6px)' }}
-      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+      onClick={(e) => { if (e.target === e.currentTarget) requestClose(); }}
       role="dialog"
       aria-modal="true"
     >
@@ -1072,13 +1103,29 @@ function DetailModal({
         style={{ background: 'var(--bg2)', border: '1px solid var(--border2)' }}
       >
         <button
-          onClick={onClose}
+          onClick={requestClose}
           className="absolute top-3 right-3 z-20 w-9 h-9 rounded-md flex items-center justify-center cursor-pointer"
           style={{ background: 'rgba(11,11,12,0.7)', color: 'var(--txt)' }}
           aria-label="닫기"
         >
           <CloseIcon />
         </button>
+
+        {/* 작성 중 닫기 확인 — 모달 맨 위에 고정 */}
+        {confirmClose && (
+          <div
+            className="sticky top-0 z-30 flex items-center justify-between gap-3 flex-wrap px-5 py-3 sm:px-8 text-sm"
+            style={{ background: 'var(--card)', borderBottom: '1px solid var(--border2)' }}
+            role="alertdialog"
+            aria-label="작성 중 닫기 확인"
+          >
+            <span style={{ color: 'var(--txt2)' }}>작성 중인 리뷰가 사라집니다. 닫을까요?</span>
+            <span className="flex gap-2">
+              <button onClick={() => setConfirmClose(false)} className="btn btn-ghost" style={{ height: 32 }}>계속 작성</button>
+              <button onClick={onClose} className="btn btn-primary" style={{ height: 32 }}>닫기</button>
+            </span>
+          </div>
+        )}
 
         {loading && (
           <div className="py-24 flex justify-center">
@@ -1125,10 +1172,16 @@ function DetailModal({
                     <div className="text-sm mt-1.5" style={{ color: 'var(--txt3)' }}>{movie.genres.join(' · ')}</div>
                   )}
 
-                  {movie.platform && movie.platform !== '정보 없음' && (
+                  {movie.platforms.length > 0 && (
                     <div className="text-sm mt-3">
-                      <span style={{ color: 'var(--gold)' }}>{movie.platform}</span>
+                      <PlatformNames names={movie.platforms} />
                       <span style={{ color: 'var(--txt3)' }}>에서 시청 가능</span>
+                    </div>
+                  )}
+                  {movie.rentPlatforms.length > 0 && (
+                    <div className="text-xs mt-1.5" style={{ color: 'var(--txt3)' }}>
+                      <PlatformNames names={movie.rentPlatforms} color="var(--txt2)" />
+                      에서 대여·구매 가능
                     </div>
                   )}
                 </div>
@@ -1142,7 +1195,7 @@ function DetailModal({
               )}
 
               {/* 감성 리포트 */}
-              <SentimentReport key={`${movie.mediaType}-${movie.id}`} id={movie.id} mediaType={movie.mediaType} />
+              <SentimentReport key={`${movie.mediaType}-${movie.id}-${reportVersion}`} id={movie.id} mediaType={movie.mediaType} />
 
               <div className="mb-10">
                 <h3 className={subHead} style={{ color: 'var(--txt3)' }}>{movie.mediaType === 'tv' ? '제작' : '감독'}</h3>
@@ -1170,9 +1223,38 @@ function DetailModal({
                 </div>
               )}
 
-              <button onClick={() => onWriteReview(movie)} className="btn btn-primary w-full" style={{ height: 48 }}>
-                이 작품 리뷰 쓰기
-              </button>
+              <div ref={formRef} className="scroll-mt-4">
+                {writing ? (
+                  <div className="surface p-5 sm:p-6">
+                    <div className="flex items-baseline justify-between mb-5">
+                      <h3 className="font-semibold">이 작품 리뷰 쓰기</h3>
+                      <span className="text-xs" style={{ color: 'var(--txt3)' }}>로그인 없이 익명으로 등록됩니다</span>
+                    </div>
+                    <ReviewFields value={draft} onChange={setDraft} />
+                    <div className="mt-5">{captcha.widget}</div>
+                    <FormMessage message={formError} />
+                    <div className="flex gap-2 mt-6">
+                      <button onClick={() => { setWriting(false); setFormError(null); }} disabled={submitting} className="btn btn-ghost" style={{ height: 44, minWidth: 96 }}>
+                        취소
+                      </button>
+                      <button onClick={handleSubmit} disabled={submitting} className="btn btn-primary flex-1" style={{ height: 44 }}>
+                        {submitting ? (<><span className="spinner" /> 감성 분석 중</>) : '등록하기'}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    {submitted && (
+                      <p className="text-sm text-center mb-3" style={{ color: 'var(--txt2)' }} role="status">
+                        리뷰가 등록되었습니다. 감성 리포트에 반영되었어요.
+                      </p>
+                    )}
+                    <button onClick={openForm} className="btn btn-primary w-full" style={{ height: 48 }}>
+                      {submitted ? '리뷰 하나 더 쓰기' : '이 작품 리뷰 쓰기'}
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
           </>
         )}

@@ -60,6 +60,15 @@ function getDb() {
     );
     CREATE INDEX IF NOT EXISTS idx_reviews_movie ON reviews (movie_id);
 
+    -- 도배 방지: 작성자(IP 해시)별·작품별 마지막 리뷰 등록 시각 (ms). 대기 시간이 지나면 삭제됨
+    -- 리뷰를 삭제하면 DELETE API 가 해당 작성자·작품의 기록을 지워 바로 다시 쓸 수 있음
+    CREATE TABLE IF NOT EXISTS review_cooldown (
+      author_key TEXT    NOT NULL,
+      movie_id   TEXT    NOT NULL,
+      posted_at  INTEGER NOT NULL,
+      PRIMARY KEY (author_key, movie_id)
+    );
+
     -- TMDB 리뷰 감성 분석 결과 캐시 (같은 리뷰를 매번 다시 분석하지 않도록)
     CREATE TABLE IF NOT EXISTS tmdb_review_sentiment (
       review_id  TEXT PRIMARY KEY,
@@ -144,6 +153,29 @@ export function listReviewsByMovie(movieId: string): ReviewRow[] {
     .prepare(`SELECT ${SELECT_COLUMNS} FROM reviews WHERE movie_id = ? ORDER BY id DESC`)
     .all(movieId) as RawRow[];
   return rows.map(toReview);
+}
+
+/**
+ * 같은 작성자의 같은 작품 리뷰 등록 자리를 예약 (확인 + 기록을 한 트랜잭션으로 → 동시 요청도 하나만 통과)
+ * 대기 중이면 남은 시간(ms), 예약 성공이면 0
+ */
+export function reserveReviewSlot(authorKey: string, movieId: string, cooldownMs: number, now = Date.now()): number {
+  const db = getDb();
+  return db.transaction(() => {
+    // 대기 시간이 지난 기록은 정리 (작성자 해시를 필요 이상 보관하지 않도록)
+    db.prepare(`DELETE FROM review_cooldown WHERE posted_at <= ?`).run(now - cooldownMs);
+    const row = db
+      .prepare(`SELECT posted_at AS postedAt FROM review_cooldown WHERE author_key = ? AND movie_id = ?`)
+      .get(authorKey, movieId) as { postedAt: number } | undefined;
+    if (row) return row.postedAt + cooldownMs - now;
+    db.prepare(`INSERT INTO review_cooldown (author_key, movie_id, posted_at) VALUES (?, ?, ?)`).run(authorKey, movieId, now);
+    return 0;
+  })();
+}
+
+/** 리뷰 저장이 실패했을 때 예약 취소 (바로 다시 시도할 수 있도록) */
+export function releaseReviewSlot(authorKey: string, movieId: string) {
+  getDb().prepare(`DELETE FROM review_cooldown WHERE author_key = ? AND movie_id = ?`).run(authorKey, movieId);
 }
 
 export interface CachedSentiment {

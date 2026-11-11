@@ -8,6 +8,25 @@ import { getReviewOwnerHash } from "@/lib/db";
 
 export const EDIT_TOKEN_HEADER = "x-edit-token";
 
+// 같은 작품에 리뷰를 다시 쓰려면 기다려야 하는 시간 (도배 방지). 수정·삭제에는 적용 안 됨
+export const REVIEW_COOLDOWN_MS = 5 * 60 * 1000;
+
+/**
+ * 도배 방지용 작성자 식별 키 (로그인이 없으므로 IP 기준, 원본 IP는 저장하지 않고 해시만 사용)
+ * Next 서버는 x-forwarded-for 가 없으면 접속한 소켓 주소로 채워줌.
+ * 앞단 프록시(nginx 등)는 실제 IP를 마지막에 덧붙이므로 마지막 값을 사용.
+ * ※ 프록시 없이 직접 공개하면 클라이언트가 헤더를 위조할 수 있음 → 배포 시 프록시 뒤에 둘 것
+ */
+export function getAuthorKey(req: NextRequest): string {
+  return crypto.createHash("sha256").update(`cinelog-author:${getClientIp(req) ?? "unknown"}`).digest("hex");
+}
+
+/** 요청한 클라이언트 IP (위 getAuthorKey 설명 참고). 알 수 없으면 undefined */
+export function getClientIp(req: NextRequest): string | undefined {
+  const forwarded = req.headers.get("x-forwarded-for")?.split(",").map((s) => s.trim()).filter(Boolean);
+  return req.headers.get("x-real-ip") || forwarded?.[forwarded.length - 1] || undefined;
+}
+
 export function createEditToken() {
   const token = crypto.randomBytes(32).toString("base64url");
   return { token, hash: hashToken(token) };

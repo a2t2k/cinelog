@@ -29,6 +29,15 @@ export function CloseIcon({ size = 18, className }: IconProps) {
   );
 }
 
+export function ChevronIcon({ size = 18, className, direction = "right" }: IconProps & { direction?: "left" | "right" }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" className={className} aria-hidden="true"
+      fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
+      <path d={direction === "left" ? "M15 5l-7 7 7 7" : "M9 5l7 7-7 7"} />
+    </svg>
+  );
+}
+
 export function SearchIcon({ size = 18, className }: IconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" className={className} aria-hidden="true"

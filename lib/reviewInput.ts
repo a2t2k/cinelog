@@ -13,8 +13,9 @@ export function parseReviewContent(body: Record<string, unknown>): { value: Revi
   const text = String(body.text ?? "").trim();
   const rating = Number(body.rating);
 
-  if (!title || !Number.isInteger(rating) || rating < 1 || rating > 5) {
-    return { error: "제목과 별점(1~5)을 입력해주세요" };
+  // 제목은 선택 사항 (비어 있으면 빈 문자열로 저장)
+  if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+    return { error: "별점(1~5)을 입력해주세요" };
   }
   if (text.length < 10 || text.length > 500) {
     return { error: "감상은 10~500자로 작성해주세요" };

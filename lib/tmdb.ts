@@ -1,7 +1,7 @@
 // TMDB API 클라이언트
 // API 키는 .env.local의 TMDB_API_KEY에서 읽어옵니다
 
-const TMDB_BASE = "https://api.themoviedb.org/3";
+export const TMDB_BASE = "https://api.themoviedb.org/3";
 const TMDB_IMG = "https://image.tmdb.org/t/p";
 
 export interface TMDBMovie {
@@ -19,6 +19,7 @@ export interface TMDBMovie {
   vote_count: number;
   genre_ids: number[];
   media_type?: "movie" | "tv";
+  popularity?: number;
 }
 
 export interface TMDBResponse {
@@ -32,7 +33,7 @@ export interface TMDBResponse {
  * TMDB API 키를 환경변수에서 가져옵니다
  * 키가 없으면 에러를 던집니다
  */
-function getApiKey(): string {
+export function getApiKey(): string {
   const key = process.env.TMDB_API_KEY;
   if (!key) {
     throw new Error(
@@ -235,24 +236,8 @@ export async function fetchDetailWithCast(
       : null,
   }));
 
-  // 한국 OTT provider 확인
-  const krProviders = providers.results?.KR;
-  let realPlatform = "정보 없음";
-  if (krProviders?.flatrate?.length > 0) {
-    // 가장 첫 번째 (인기 있는) provider 이름
-    const providerName = krProviders.flatrate[0].provider_name;
-    // TMDB의 영어 이름을 한국에서 쓰는 이름으로 매핑
-    const nameMap: Record<string, string> = {
-      "Netflix": "Netflix",
-      "Disney Plus": "Disney+",
-      "Apple TV Plus": "Apple TV+",
-      "Watcha": "왓챠",
-      "Wavve": "웨이브",
-      "Coupang Play": "쿠팡플레이",
-      "TVING": "TVING",
-    };
-    realPlatform = nameMap[providerName] || providerName;
-  }
+  // 한국에서 볼 수 있는 플랫폼 전부 (구독 / 대여·구매 구분)
+  const { streaming, rental } = toKrPlatforms(providers.results?.KR);
 
   return {
     id: String(detail.id),
@@ -269,8 +254,46 @@ export async function fetchDetailWithCast(
     cast,
     genres: (detail.genres || []).map((g: any) => g.name),
     runtime: detail.runtime || detail.episode_run_time?.[0],
-    platform: realPlatform,
+    platform: streaming.length > 0 ? streaming.join(", ") : "정보 없음", // 리뷰 저장 등 한 줄 표기용
+    platforms: streaming, // 구독(정액제)으로 시청 가능
+    rentPlatforms: rental, // 대여·구매로만 시청 가능
   };
+}
+
+interface TMDBProviderEntry {
+  provider_name: string;
+}
+
+interface TMDBKrProviders {
+  flatrate?: TMDBProviderEntry[];
+  free?: TMDBProviderEntry[];
+  ads?: TMDBProviderEntry[];
+  rent?: TMDBProviderEntry[];
+  buy?: TMDBProviderEntry[];
+}
+
+// TMDB 플랫폼 이름 → 한국에서 쓰는 이름. "Netflix Standard with Ads" 같은 요금제별 항목도 하나로 합침
+function koreanPlatformName(name: string): string {
+  const n = name.toLowerCase();
+  if (n.startsWith("netflix")) return "Netflix";
+  if (n.startsWith("disney")) return "Disney+";
+  if (n.startsWith("apple tv plus") || n.startsWith("apple tv+")) return "Apple TV+";
+  if (n.startsWith("apple tv")) return "Apple TV"; // 애플 스토어(대여·구매)
+  if (n.startsWith("watcha")) return "왓챠";
+  if (n.startsWith("wavve")) return "웨이브";
+  if (n.startsWith("coupang")) return "쿠팡플레이";
+  if (n.startsWith("tving")) return "TVING";
+  if (n.startsWith("google play")) return "Google Play";
+  return name;
+}
+
+/** TMDB watch/providers 의 KR 결과 → 구독 플랫폼 / 대여·구매 플랫폼 (중복 제거, TMDB 순서 유지) */
+export function toKrPlatforms(kr?: TMDBKrProviders): { streaming: string[]; rental: string[] } {
+  const names = (list?: TMDBProviderEntry[]) => (list ?? []).map((p) => koreanPlatformName(p.provider_name));
+  const streaming = [...new Set([...names(kr?.flatrate), ...names(kr?.free), ...names(kr?.ads)])];
+  // 구독으로 이미 볼 수 있는 곳은 대여·구매 목록에서 뺌
+  const rental = [...new Set([...names(kr?.rent), ...names(kr?.buy)])].filter((n) => !streaming.includes(n));
+  return { streaming, rental };
 }
 
 /**
@@ -283,6 +306,7 @@ export const PROVIDER_IDS: Record<string, number> = {
   "Apple TV+": 350,
   "왓챠": 97, // Watcha
   "웨이브": 356, // Wavve
+  "TVING": 1883,
 };
 
 /**
@@ -345,20 +369,9 @@ export async function fetchWatchProvider(
     if (!res.ok) return "TMDB";
 
     const data = await res.json();
-    const krProviders = data.results?.KR;
-    if (!krProviders?.flatrate?.length) return "TMDB";
-
-    const providerName = krProviders.flatrate[0].provider_name;
-    const nameMap: Record<string, string> = {
-      "Netflix": "Netflix",
-      "Disney Plus": "Disney+",
-      "Apple TV Plus": "Apple TV+",
-      "Watcha": "왓챠",
-      "Wavve": "웨이브",
-      "Coupang Play": "쿠팡플레이",
-      "TVING": "TVING",
-    };
-    return nameMap[providerName] || providerName;
+    // 구독으로 볼 수 있는 플랫폼 전부 (예: "Netflix, 왓챠")
+    const { streaming } = toKrPlatforms(data.results?.KR);
+    return streaming.length > 0 ? streaming.join(", ") : "TMDB";
   } catch {
     return "TMDB";
   }
