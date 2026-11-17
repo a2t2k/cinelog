@@ -291,6 +291,30 @@ body {
   50% { opacity: 0.5; }
 }
 
+/* 히어로 배경 포스터 줄 — 두 번 이어 붙인 줄을 절반만큼 옮겨 끊김 없이 반복 */
+.poster-row {
+  animation: posterScroll 100s linear infinite;
+  will-change: transform;
+}
+.poster-row-reverse {
+  animation-direction: reverse;
+}
+@keyframes posterScroll {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .poster-row { animation: none; }
+}
+
+/* 금색 그라데이션 글자 (히어로 강조 단어) */
+.text-gold-gradient {
+  background: linear-gradient(120deg, #f6dc8c 0%, var(--gold) 45%, #b8862b 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
 /* 가로 스크롤 필터 행 — 스크롤바 숨김 */
 .no-scrollbar {
   scrollbar-width: none;

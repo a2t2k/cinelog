@@ -29,6 +29,25 @@ export function CloseIcon({ size = 18, className }: IconProps) {
   );
 }
 
+export function ShieldIcon({ size = 14, className, checked = false }: IconProps & { checked?: boolean }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" className={className} aria-hidden="true"
+      fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.1-7.5 9.5-4.3-1.4-7.5-4.9-7.5-9.5V6L12 3z" />
+      {checked && <path d="M8.8 12.2l2.2 2.2 4.2-4.4" />}
+    </svg>
+  );
+}
+
+export function ExternalIcon({ size = 14, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" className={className} aria-hidden="true"
+      fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
+      <path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" />
+    </svg>
+  );
+}
+
 export function ChevronIcon({ size = 18, className, direction = "right" }: IconProps & { direction?: "left" | "right" }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" className={className} aria-hidden="true"

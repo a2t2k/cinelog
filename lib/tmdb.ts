@@ -201,7 +201,8 @@ export async function fetchDetailWithCast(
 
   const [detailRes, creditsRes, providersRes] = await Promise.all([
     fetch(
-      `${TMDB_BASE}/${mediaType}/${id}?api_key=${apiKey}&language=ko-KR`,
+      // 영화는 개봉일 목록(release_dates)도 함께 받아 한국 극장 상영 여부를 판단
+      `${TMDB_BASE}/${mediaType}/${id}?api_key=${apiKey}&language=ko-KR${mediaType === "movie" ? "&append_to_response=release_dates" : ""}`,
       { next: { revalidate: 3600 } }
     ),
     fetch(
@@ -257,7 +258,44 @@ export async function fetchDetailWithCast(
     platform: streaming.length > 0 ? streaming.join(", ") : "정보 없음", // 리뷰 저장 등 한 줄 표기용
     platforms: streaming, // 구독(정액제)으로 시청 가능
     rentPlatforms: rental, // 대여·구매로만 시청 가능
+    // 한국 극장 상영 상태 (영화만). OTT 정보는 위 platforms 로 매번 새로 받아오므로 공개되면 자동으로 함께 표시됨
+    theater: mediaType === "movie" ? krTheaterStatus(detail.release_dates?.results, streaming.length > 0) : null,
   };
+}
+
+export interface TheaterStatus {
+  status: "showing" | "upcoming" | "no-ott"; // 상영 중 / 개봉 예정 / 극장 개봉 후 아직 OTT 없음
+  date: string; // 한국 극장 개봉일 (YYYY-MM-DD)
+}
+
+// TMDB "현재 상영작"(now_playing)과 같은 기준: 개봉 후 6주 동안을 상영 중으로 봄
+const NOW_SHOWING_DAYS = 42;
+// 이 기간 안에 극장 개봉했는데 OTT 가 없으면 "아직 OTT 에서 볼 수 없음" 안내 (오래된 영화는 안내하지 않음)
+const NO_OTT_NOTICE_DAYS = 365;
+
+/** 한국 극장 개봉(type 2·3) 날짜로 상영 상태 판단. 해당 없으면 null */
+export function krTheaterStatus(
+  releaseResults: { iso_3166_1: string; release_dates: { release_date: string; type: number }[] }[] | undefined,
+  hasStreaming: boolean,
+  now = new Date()
+): TheaterStatus | null {
+  const kr = releaseResults?.find((r) => r.iso_3166_1 === "KR");
+  const dates = (kr?.release_dates ?? [])
+    .filter((d) => d.type === 2 || d.type === 3)
+    .map((d) => d.release_date.slice(0, 10))
+    .sort();
+  if (dates.length === 0) return null;
+
+  const today = now.toISOString().slice(0, 10);
+  const daysSince = (d: string) => (now.getTime() - new Date(d + "T00:00:00Z").getTime()) / 86400000;
+
+  const upcoming = dates.find((d) => d > today);
+  const latestPast = dates.filter((d) => d <= today).pop(); // 재개봉이면 가장 최근 개봉일
+
+  if (latestPast && daysSince(latestPast) <= NOW_SHOWING_DAYS) return { status: "showing", date: latestPast };
+  if (upcoming) return { status: "upcoming", date: upcoming };
+  if (latestPast && !hasStreaming && daysSince(latestPast) <= NO_OTT_NOTICE_DAYS) return { status: "no-ott", date: latestPast };
+  return null;
 }
 
 interface TMDBProviderEntry {

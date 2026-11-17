@@ -1,5 +1,7 @@
 "use client";
 
+import Logo from "@/components/Logo";
+
 const LINKS = [
   { id: "trending", label: "인기" },
   { id: "genres", label: "장르" },
@@ -22,11 +24,11 @@ export default function Navbar() {
     >
       <div className="container-x relative flex items-center justify-between h-16">
         <button
-          className="text-[1.1rem] font-bold tracking-[0.18em] cursor-pointer"
-          style={{ color: "var(--gold)" }}
+          className="group cursor-pointer"
           onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+          aria-label="CINELOG 맨 위로"
         >
-          CINELOG
+          <Logo />
         </button>
 
         {/* 메뉴는 내비게이션 가운데에 고정 */}

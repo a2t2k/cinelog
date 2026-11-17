@@ -10,10 +10,12 @@ import ProfanityText from "@/components/ProfanityText";
 import ReviewFields, { EMPTY_DRAFT, ReviewDraft, validateDraft } from "@/components/ReviewFields";
 import { TurnstileState, useTurnstile } from "@/components/Turnstile";
 import ReleaseCalendar from "@/components/ReleaseCalendar";
+import HeroBackdrop from "@/components/HeroBackdrop";
 import { OPEN_RELEASE_CALENDAR } from "@/components/Navbar";
 import { loadEditTokens, removeEditToken, saveEditToken } from "@/lib/editTokens";
 import { usePagedMovies } from "@/lib/usePagedMovies";
-import { CloseIcon, SearchIcon, StarIcon, Stars, UserIcon } from "@/components/icons";
+import { CloseIcon, ExternalIcon, SearchIcon, StarIcon, Stars, UserIcon } from "@/components/icons";
+import { platformColor, platformLink, theaterLinks } from "@/lib/platformLinks";
 
 const PLATFORMS = [
   { name: '전체', value: 'all' },
@@ -55,6 +57,7 @@ interface MovieDetail {
   platform: string; // 구독 플랫폼을 쉼표로 이은 한 줄 (없으면 '정보 없음')
   platforms: string[]; // 구독으로 시청 가능한 플랫폼 전부
   rentPlatforms: string[]; // 대여·구매로만 볼 수 있는 플랫폼
+  theater: { status: 'showing' | 'upcoming' | 'no-ott'; date: string } | null; // 한국 극장 상영 상태 (영화만)
 }
 
 interface UserReview {
@@ -396,13 +399,18 @@ export default function HomePage() {
 
   return (
     <div className="animate-fade-in" style={{ paddingTop: '64px' }}>
-      {/* HERO */}
-      <section className="container-x" style={{ paddingTop: 'clamp(56px, 10vw, 96px)', paddingBottom: '24px' }}>
-        <div className="eyebrow mb-5">ANONYMOUS OTT REVIEWS</div>
-        <h1 className="font-bold leading-[1.15] tracking-[-0.035em] mb-5" style={{ fontSize: 'clamp(2.2rem, 5.5vw, 3.75rem)' }}>
-          당신의 솔직한<br />한 줄 <span style={{ color: 'var(--gold)' }}>리뷰</span>
+      {/* HERO — 배경은 인기작 포스터 벽 (배경만 잘라내고 섹션은 열어둬야 검색 자동완성 목록이 가려지지 않음) */}
+      <section className="relative">
+        <HeroBackdrop posters={movies.slice(0, 24).map((m) => m.posterUrl)} />
+      <div className="container-x relative" style={{ paddingTop: 'clamp(64px, 11vw, 120px)', paddingBottom: 'clamp(32px, 5vw, 56px)' }}>
+        <div className="eyebrow mb-6 flex items-center gap-3">
+          <span className="h-px w-8" style={{ background: 'var(--gold)' }} />
+          ANONYMOUS OTT REVIEWS
+        </div>
+        <h1 className="font-extrabold leading-[1.1] tracking-[-0.04em] mb-6" style={{ fontSize: 'clamp(2.5rem, 6.5vw, 4.5rem)', textShadow: '0 2px 24px rgba(0,0,0,0.5)' }}>
+          당신의 솔직한<br />한 줄 <span className="text-gold-gradient">리뷰</span>
         </h1>
-        <p className="leading-relaxed mb-10 max-w-lg" style={{ fontSize: '1rem', color: 'var(--txt2)' }}>
+        <p className="leading-relaxed mb-10 max-w-lg" style={{ fontSize: '1.02rem', color: 'var(--txt2)' }}>
           넷플릭스, 디즈니+, 왓챠, 웨이브, 티빙, Apple TV+의 작품에 로그인 없이 리뷰를 남기세요.
           쌓인 리뷰는 감성 분석을 거쳐 작품별 평가로 정리됩니다.
         </p>
@@ -464,6 +472,7 @@ export default function HomePage() {
             </div>
           )}
         </div>
+      </div>
       </section>
 
       {/* 보고 싶은 작품 */}
@@ -823,16 +832,83 @@ function FormMessage({ message, className = 'mt-5' }: { message: string | null; 
 }
 
 // "Netflix, 왓챠" 처럼 플랫폼 이름만 강조하고 쉼표는 흐리게
-function PlatformNames({ names, color = 'var(--gold)' }: { names: string[]; color?: string }) {
+// 볼 수 있는 플랫폼 목록 + 플랫폼별 바로가기 (새 탭에서 해당 플랫폼의 작품 검색 결과 / 홈으로 이동)
+// 버튼은 차분한 무채색 + 플랫폼 색 점으로 구분하고, 마우스를 올렸을 때만 금색으로 강조
+// primary: 구독으로 시청 가능, 아니면 대여·구매(글자를 한 단계 흐리게)
+function PlatformLinks({ label, names, title, primary = false }: { label: string; names: string[]; title: string; primary?: boolean }) {
   return (
+    <div className={primary ? 'mt-4' : 'mt-3'}>
+      <div className="text-[0.7rem] font-semibold tracking-wide mb-2" style={{ color: 'var(--txt3)' }}>{label}</div>
+      <div className="flex flex-wrap gap-2">
+        {names.map((name) => {
+          const link = platformLink(name, title);
+          return (
+            <LinkChip
+              key={name}
+              name={name}
+              color={platformColor(name)}
+              url={link?.url}
+              hint={link?.kind === 'search' ? `${name}에서 '${title}' 검색` : `${name} 홈으로 이동`}
+              muted={!primary}
+            />
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// 극장 상영 상태 (영화만) — 상영 중·개봉 예정이면 극장 3사 바로가기, 개봉 후 OTT 가 아직 없으면 안내 문구
+function TheaterInfo({ theater, title }: { theater: NonNullable<MovieDetail['theater']>; title: string }) {
+  const [y, m, d] = theater.date.split('-').map(Number);
+  const dateLabel = `${m}월 ${d}일`;
+  if (theater.status === 'no-ott') {
+    return (
+      <div className="text-xs mt-4" style={{ color: 'var(--txt3)' }}>
+        {y}년 {dateLabel} 극장 개봉 · 아직 OTT에서 볼 수 없어요
+      </div>
+    );
+  }
+  const showing = theater.status === 'showing';
+  return (
+    <div className="mt-4">
+      <div className="text-[0.7rem] font-semibold tracking-wide mb-2 flex items-center gap-1.5" style={{ color: 'var(--txt3)' }}>
+        <span style={{ color: showing ? 'var(--gold)' : 'var(--txt2)' }}>{showing ? '극장 상영 중' : '극장 개봉 예정'}</span>
+        <span>· {dateLabel}{showing ? ' 개봉' : ''}</span>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {theaterLinks(title).map((t) => (
+          <LinkChip key={t.name} name={t.name} color={t.color} url={t.url} hint={`${t.name}에서 예매하기`} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// 바로가기 버튼 — 무채색 + 색 점, 마우스를 올리면 금색. url 이 없으면 이름만 표시
+function LinkChip({ name, color, url, hint, muted = false }: { name: string; color: string; url?: string; hint: string; muted?: boolean }) {
+  const base = `inline-flex items-center gap-2 h-8 px-3 rounded-md text-[0.8rem] font-medium border border-[var(--border2)] bg-[var(--card)] ${
+    muted ? 'text-[var(--txt2)]' : 'text-[var(--txt)]'
+  }`;
+  const body = (
     <>
-      {names.map((name, i) => (
-        <span key={name}>
-          {i > 0 && <span style={{ color: 'var(--txt3)' }}>, </span>}
-          <span style={{ color }}>{name}</span>
-        </span>
-      ))}
+      <span className="w-1.5 h-1.5 rounded-full flex-shrink-0" style={{ background: color }} />
+      <span>{name}</span>
     </>
+  );
+  if (!url) return <span className={base}>{body}</span>;
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer"
+      className={`${base} group transition-colors hover:border-[var(--border-gold)] hover:text-[var(--gold)]`}
+      title={hint}
+      aria-label={`${hint} (새 탭)`}
+    >
+      {body}
+      <ExternalIcon size={12} className="opacity-50 transition-opacity group-hover:opacity-100" />
+    </a>
   );
 }
 
@@ -1156,7 +1232,8 @@ function DetailModal({
             )}
 
             <div className="px-5 pb-8 sm:px-8">
-              <div className="flex gap-5 sm:gap-7 mb-8" style={{ marginTop: movie.backdropUrl ? '-72px' : '32px' }}>
+              {/* relative: 배경 이미지 위로 올라간 제목 줄이 배경 그라데이션(absolute)에 가려지지 않도록 */}
+              <div className="relative flex gap-5 sm:gap-7 mb-8" style={{ marginTop: movie.backdropUrl ? '-72px' : '32px' }}>
                 <div className="relative flex-shrink-0 rounded-md overflow-hidden w-[104px] h-[156px] sm:w-[150px] sm:h-[225px]" style={{ boxShadow: '0 12px 32px rgba(0,0,0,0.6), inset 0 0 0 1px var(--border)' }}>
                   <Image src={movie.posterUrl} alt={movie.title} fill className="object-cover" sizes="150px" unoptimized />
                 </div>
@@ -1184,17 +1261,12 @@ function DetailModal({
                   )}
 
                   {movie.platforms.length > 0 && (
-                    <div className="text-sm mt-3">
-                      <PlatformNames names={movie.platforms} />
-                      <span style={{ color: 'var(--txt3)' }}>에서 시청 가능</span>
-                    </div>
+                    <PlatformLinks label="시청 가능" names={movie.platforms} title={movie.title} primary />
                   )}
                   {movie.rentPlatforms.length > 0 && (
-                    <div className="text-xs mt-1.5" style={{ color: 'var(--txt3)' }}>
-                      <PlatformNames names={movie.rentPlatforms} color="var(--txt2)" />
-                      에서 대여·구매 가능
-                    </div>
+                    <PlatformLinks label="대여·구매" names={movie.rentPlatforms} title={movie.title} />
                   )}
+                  {movie.theater && <TheaterInfo theater={movie.theater} title={movie.title} />}
                 </div>
               </div>
 
