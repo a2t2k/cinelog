@@ -22,6 +22,9 @@ const nextConfig: NextConfig = {
       "./node_modules/onnxruntime-node/dist/**/*",
       "./node_modules/onnxruntime-node/bin/napi-v6/linux/x64/**/*",
       "./node_modules/onnxruntime-common/**/*",
+      // transformers.js 가 불러오는 이미지 라이브러리 sharp 의 Linux 바이너리 + 그 바이너리가 쓰는 libvips (자동 추적에서 빠짐)
+      "./node_modules/@img/sharp-linux-x64/**/*",
+      "./node_modules/@img/sharp-libvips-linux-x64/**/*",
     ],
   },
   images: {
