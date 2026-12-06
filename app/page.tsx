@@ -181,6 +181,25 @@ export default function HomePage() {
       .catch((e) => console.error('리뷰 불러오기 실패:', e));
   }, []);
 
+  // '분석 중' 리뷰(서버가 막 켜져 모델을 받는 동안 먼저 저장된 리뷰)는 결과가 나올 때까지 3초마다 다시 확인
+  const pendingIds = reviews.filter((r) => r.senClass === 'pending').map((r) => r.id).join(',');
+  const [pendingPoll, setPendingPoll] = useState(0);
+  useEffect(() => {
+    if (!pendingIds) return;
+    const timer = setTimeout(async () => {
+      const fresh = await Promise.all(
+        pendingIds.split(',').map((id) =>
+          fetch(`/api/reviews/${id}`).then((r) => r.json()).catch(() => null)
+        )
+      );
+      const byId = new Map<string, UserReview>();
+      fresh.forEach((d) => { if (d?.success && d.data.senClass !== 'pending') byId.set(String(d.data.id), toUserReview(d.data)); });
+      if (byId.size) setReviews((prev) => prev.map((r) => byId.get(r.id) ?? r));
+      setPendingPoll((n) => n + 1); // 아직 남은 리뷰가 있으면 다시 예약
+    }, 3000);
+    return () => clearTimeout(timer);
+  }, [pendingIds, pendingPoll]);
+
   // 초기 로딩
   const { load: loadTrending } = trending;
   const { load: loadGenre } = genre;
@@ -319,7 +338,7 @@ export default function HomePage() {
 
   // 리뷰 등록 (리뷰 게시판·작품 상세 모달 공통) → 실패 시 화면에 보여줄 안내 문구, 성공 시 null
   // (alert/confirm 같은 브라우저 기본 창은 일부 환경에서 뜨지 않으므로 안내는 폼 안에 표시)
-  // 서버에서 AI 감성 분석(HuggingFace → Claude 폴백) 후 DB 저장
+  // 서버에서 감성 분석 후 DB 저장 (분석이 늦어지면 '분석 중'으로 먼저 저장되고 아래 폴링이 결과로 바꿈)
   // captcha: 해당 폼의 Turnstile — 토큰은 1회용이라 요청을 보낸 뒤에는 성공·실패와 상관없이 새로 발급
   const createReview = async (movie: ReviewTarget, draft: ReviewDraft, captcha: TurnstileState): Promise<string | null> => {
     const invalid = validateDraft(draft);
@@ -712,7 +731,7 @@ export default function HomePage() {
 
                 <FormMessage message={boardError} />
                 <button onClick={handleSubmitReview} disabled={analyzing} className="btn btn-primary w-full mt-6" style={{ height: 44 }}>
-                  {analyzing ? (<><span className="spinner" /> 감성 분석 중</>) : '등록하기'}
+                  {analyzing ? (<><span className="spinner" /> 등록 중</>) : '등록하기'}
                 </button>
               </>
             )}
@@ -955,7 +974,7 @@ function Notice({ children }: { children: React.ReactNode }) {
   );
 }
 
-const SENTIMENT_COLOR: Record<string, string> = { pos: 'var(--pos)', neu: 'var(--neu)', neg: 'var(--neg)' };
+const SENTIMENT_COLOR: Record<string, string> = { pos: 'var(--pos)', neu: 'var(--neu)', neg: 'var(--neg)', pending: 'var(--txt3)' };
 
 function ReviewCard({
   rv,
@@ -1028,7 +1047,7 @@ function ReviewCard({
         <div className="flex justify-end gap-2 mt-4">
           <button onClick={() => setEditing(false)} disabled={busy} className="btn btn-ghost" style={{ height: 36 }}>취소</button>
           <button onClick={handleSave} disabled={busy} className="btn btn-primary" style={{ height: 36 }}>
-            {busy ? (<><span className="spinner" /> 감성 분석 중</>) : '저장'}
+            {busy ? (<><span className="spinner" /> 저장 중</>) : '저장'}
           </button>
         </div>
       </article>
@@ -1074,8 +1093,11 @@ function ReviewCard({
 
           <div className="flex items-center gap-2 mt-3 text-xs" style={{ color: 'var(--txt3)' }}>
             <span className="inline-flex items-center gap-1.5 font-medium" style={{ color: SENTIMENT_COLOR[rv.senClass] }}>
-              <span className="w-1.5 h-1.5 rounded-full" style={{ background: SENTIMENT_COLOR[rv.senClass] }} />
-              {rv.sentiment}
+              <span
+                className={`w-1.5 h-1.5 rounded-full${rv.senClass === 'pending' ? ' animate-pulse' : ''}`}
+                style={{ background: SENTIMENT_COLOR[rv.senClass] }}
+              />
+              {rv.senClass === 'pending' ? '감성 분석 중…' : rv.sentiment}
             </span>
             <span>·</span>
             <span>{rv.uuid}</span>
@@ -1341,7 +1363,7 @@ function DetailModal({
                         취소
                       </button>
                       <button onClick={handleSubmit} disabled={submitting} className="btn btn-primary flex-1" style={{ height: 44 }}>
-                        {submitting ? (<><span className="spinner" /> 감성 분석 중</>) : '등록하기'}
+                        {submitting ? (<><span className="spinner" /> 등록 중</>) : '등록하기'}
                       </button>
                     </div>
                   </div>

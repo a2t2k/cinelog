@@ -42,7 +42,8 @@ export async function GET(req: NextRequest) {
     }
 
     // 2) CINELOG 자체 리뷰 (작성 시 이미 분석됨)
-    const ownReviews = await listReviewsByMovie(id);
+    // '분석 중'(아직 결과 없음)인 리뷰는 빼고 집계
+    const ownReviews = (await listReviewsByMovie(id)).filter((r) => r.senClass !== "pending");
 
     const items = [
       ...external.map((r) => ({ text: r.content, sClass: cached.get(r.id)!.senClass })),

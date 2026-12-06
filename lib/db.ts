@@ -118,12 +118,16 @@ const toReview = (r: Row): ReviewRow => ({
   text: String(r.text),
   rating: Number(r.rating),
   sentiment: String(r.sentiment),
-  senClass: String(r.sen_class),
+  // '분석 중'은 표 제약(pos·neg·neu) 때문에 neu 로 저장하고 sentiment_method(pending:시각)로 구분
+  senClass: String(r.sentiment_method).startsWith("pending") ? "pending" : String(r.sen_class),
   sentimentScore: Number(r.sentiment_score),
   sentimentMethod: String(r.sentiment_method),
   spoiler: Number(r.spoiler) === 1,
   createdAt: String(r.created_at),
 });
+
+// 표에 넣을 수 있는 값으로 ('분석 중' → neu, 위 toReview 참고)
+const dbSenClass = (c: string) => (c === "pending" ? "neu" : c);
 
 export async function listReviews(limit = 100): Promise<ReviewRow[]> {
   const rs = await query(`SELECT ${SELECT_COLUMNS} FROM reviews ORDER BY id DESC LIMIT ?`, [limit]);
@@ -137,7 +141,7 @@ export async function insertReview(r: Omit<ReviewRow, "id" | "createdAt">, owner
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       r.uuid, r.movieId, r.movieTitle, r.moviePoster, r.moviePlatform, r.title, r.text,
-      r.rating, r.sentiment, r.senClass, r.sentimentScore, r.sentimentMethod, r.spoiler ? 1 : 0, ownerTokenHash,
+      r.rating, r.sentiment, dbSenClass(r.senClass), r.sentimentScore, r.sentimentMethod, r.spoiler ? 1 : 0, ownerTokenHash,
     ]
   );
   return (await getReview(Number(rs.lastInsertRowid)))!;
@@ -163,9 +167,21 @@ export async function updateReview(id: number, u: ReviewUpdate): Promise<ReviewR
     `UPDATE reviews SET title = ?, text = ?, rating = ?, spoiler = ?,
        sentiment = ?, sen_class = ?, sentiment_score = ?, sentiment_method = ?
      WHERE id = ?`,
-    [u.title, u.text, u.rating, u.spoiler ? 1 : 0, u.sentiment, u.senClass, u.sentimentScore, u.sentimentMethod, id]
+    [u.title, u.text, u.rating, u.spoiler ? 1 : 0, u.sentiment, dbSenClass(u.senClass), u.sentimentScore, u.sentimentMethod, id]
   );
   return getReview(id);
+}
+
+// 감성 분석 결과만 저장 (응답 뒤에 이어서 분석한 결과)
+// 분석하는 사이 작성자가 내용·별점을 고쳤다면 그 결과는 버림 (수정 요청이 새로 분석하므로)
+export type SentimentFields = Pick<ReviewRow, "sentiment" | "senClass" | "sentimentScore" | "sentimentMethod">;
+
+export async function updateReviewSentiment(id: number, s: SentimentFields, analyzed: { text: string; rating: number }) {
+  await query(
+    `UPDATE reviews SET sentiment = ?, sen_class = ?, sentiment_score = ?, sentiment_method = ?
+     WHERE id = ? AND text = ? AND rating = ?`,
+    [s.sentiment, dbSenClass(s.senClass), s.sentimentScore, s.sentimentMethod, id, analyzed.text, analyzed.rating]
+  );
 }
 
 export async function deleteReview(id: number) {

@@ -3,13 +3,14 @@
 // POST /api/reviews  body: { movieId, movieTitle, moviePoster, moviePlatform, title, text, rating, spoiler, captchaToken }
 //   → captchaToken(Cloudflare Turnstile) 확인 실패 시 403
 //   → 서버에서 감성 분석 후 저장 (클라이언트가 감성 결과를 조작할 수 없도록)
+//     분석이 늦어지면 '분석 중'(senClass: pending)으로 먼저 저장하고 응답 뒤에 결과를 채움 (lib/reviewSentiment)
 //   → 응답의 editToken 은 작성자만 받는 수정·삭제용 토큰 (DB에는 해시만 저장, 다시 조회 불가)
 //   → 같은 작성자(IP)가 같은 작품에 5분 안에 다시 쓰면 429 + retryAfter(초). 수정·삭제는 제한 없음
 // 수정·삭제는 /api/reviews/[id] 참고
 
 import { NextRequest, NextResponse } from "next/server";
 import { insertReview, listReviews, releaseReviewSlot, reserveReviewSlot } from "@/lib/db";
-import { analyzeSentiment } from "@/lib/sentiment";
+import { startSentiment } from "@/lib/reviewSentiment";
 import { createEditToken, getAuthorKey, getClientIp, REVIEW_COOLDOWN_MS } from "@/lib/reviewAuth";
 import { parseReviewContent } from "@/lib/reviewInput";
 import { verifyTurnstile } from "@/lib/turnstile";
@@ -65,7 +66,7 @@ export async function POST(req: NextRequest) {
     let review;
     let token;
     try {
-      const s = await analyzeSentiment(text, rating);
+      const s = await startSentiment(text, rating);
       const edit = createEditToken();
       token = edit.token;
 
@@ -79,14 +80,12 @@ export async function POST(req: NextRequest) {
           title,
           text,
           rating,
-          sentiment: s.sentiment,
-          senClass: s.sClass,
-          sentimentScore: s.score,
-          sentimentMethod: s.method,
+          ...s.fields,
           spoiler,
         },
         edit.hash
       );
+      s.finishLater(review.id);
     } catch (error) {
       // 저장 실패 → 예약을 풀어 바로 다시 시도할 수 있게
       await releaseReviewSlot(authorKey, movieId);
