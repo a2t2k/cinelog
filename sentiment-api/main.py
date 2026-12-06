@@ -2,6 +2,7 @@
 # 1차: HuggingFace 한국어 영화리뷰(NSMC) 파인튜닝 모델
 # 2차: 확신도가 애매하거나 HF 모델 실패 시 Claude 로 재판정 (ANTHROPIC_API_KEY 있을 때만)
 # 실행: uvicorn main:app --port 8000   (sentiment-api 폴더에서)
+# 배포: Hugging Face Spaces (Dockerfile, 포트 7860) — DEPLOY.md 참고
 
 import logging
 import os
@@ -9,8 +10,10 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
+import secrets
+
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
 # Next.js 프로젝트의 .env.local 을 같이 사용 (키를 한 곳에서 관리)
@@ -26,6 +29,13 @@ CONFIDENCE_THRESHOLD = float(os.getenv("SENTIMENT_CONFIDENCE_THRESHOLD", "0.8"))
 BATCH_MAX_TOKENS = int(os.getenv("SENTIMENT_BATCH_MAX_TOKENS", "256"))
 # 추론 장치: auto(GPU 있으면 GPU) | cpu
 DEVICE = os.getenv("SENTIMENT_DEVICE", "auto").lower()
+# 설정하면 X-API-Key 헤더가 일치하는 요청만 분석 (Hugging Face Spaces 처럼 주소가 공개되는 곳에 배포할 때)
+API_KEY = os.getenv("SENTIMENT_API_KEY", "")
+
+
+def require_api_key(x_api_key: str | None = Header(default=None)):
+    if API_KEY and not (x_api_key and secrets.compare_digest(x_api_key, API_KEY)):
+        raise HTTPException(status_code=401, detail="API 키가 올바르지 않습니다")
 
 log = logging.getLogger("sentiment")
 
@@ -144,7 +154,7 @@ def analyze_claude(text: str, rating: int | None) -> tuple[str, float] | None:
     return verdict.s_class, max(0.0, min(1.0, verdict.score))
 
 
-@app.post("/api/sentiment", response_model=SentimentResponse)
+@app.post("/api/sentiment", response_model=SentimentResponse, dependencies=[Depends(require_api_key)])
 def sentiment(req: SentimentRequest):
     text = req.text.strip()
     hf = None
@@ -184,7 +194,7 @@ def is_korean(text: str) -> bool:
 
 
 # 여러 리뷰 일괄 분석 (TMDB 리뷰 리포트용) — 비용 문제로 Claude 재판정 없이 HF 모델만 사용
-@app.post("/api/sentiment/batch", response_model=list[SentimentResponse])
+@app.post("/api/sentiment/batch", response_model=list[SentimentResponse], dependencies=[Depends(require_api_key)])
 def sentiment_batch(req: BatchRequest):
     texts = [t.strip()[:4000] or "-" for t in req.texts]
     ko_idx = [i for i, t in enumerate(texts) if is_korean(t)]

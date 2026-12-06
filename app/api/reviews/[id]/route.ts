@@ -16,7 +16,7 @@ async function authorize(req: NextRequest, ctx: Ctx): Promise<number | NextRespo
   if (!Number.isInteger(id) || id < 1) {
     return NextResponse.json({ success: false, error: "잘못된 리뷰 id 입니다" }, { status: 400 });
   }
-  const owner = checkReviewOwner(req, id);
+  const owner = await checkReviewOwner(req, id);
   if (owner === "not_found") {
     return NextResponse.json({ success: false, error: "리뷰를 찾을 수 없습니다" }, { status: 404 });
   }
@@ -38,7 +38,7 @@ export async function PATCH(req: NextRequest, ctx: Ctx) {
     const content = parsed.value;
 
     const s = await analyzeSentiment(content.text, content.rating);
-    const review = updateReview(id, {
+    const review = await updateReview(id, {
       ...content,
       sentiment: s.sentiment,
       senClass: s.sClass,
@@ -59,10 +59,10 @@ export async function DELETE(req: NextRequest, ctx: Ctx) {
     const id = await authorize(req, ctx);
     if (id instanceof NextResponse) return id;
 
-    const review = getReview(id);
-    deleteReview(id);
+    const review = await getReview(id);
+    await deleteReview(id);
     // 자기 리뷰를 지웠으면 그 작품의 5분 대기를 풀어 바로 다시 쓸 수 있게 (요청한 작성자 본인의 대기만 해제)
-    if (review) releaseReviewSlot(getAuthorKey(req), review.movieId);
+    if (review) await releaseReviewSlot(getAuthorKey(req), review.movieId);
     return NextResponse.json({ success: true });
   } catch (error) {
     return NextResponse.json(

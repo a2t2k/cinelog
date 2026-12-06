@@ -1,7 +1,12 @@
 // 감성 분석 (서버 전용): FastAPI(HuggingFace + Claude) → 실패 시 키워드 폴백
-// /api/sentiment 와 /api/reviews 에서 공통 사용
+// /api/reviews(작성·수정) 와 /api/report(리포트) 에서 공통 사용
 
 const FASTAPI_URL = process.env.SENTIMENT_API_URL || "http://localhost:8000";
+// 감성 분석 서버에 SENTIMENT_API_KEY 를 설정했으면 같은 값을 X-API-Key 로 보냄 (공개 주소에 배포했을 때 남이 쓰지 못하도록)
+const SENTIMENT_HEADERS: Record<string, string> = {
+  "Content-Type": "application/json",
+  ...(process.env.SENTIMENT_API_KEY ? { "X-API-Key": process.env.SENTIMENT_API_KEY } : {}),
+};
 
 export interface SentimentResult {
   sentiment: "긍정" | "부정" | "보통";
@@ -21,7 +26,7 @@ export async function analyzeSentiment(text: string, rating?: number): Promise<S
   try {
     const res = await fetch(`${FASTAPI_URL}/api/sentiment`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: SENTIMENT_HEADERS,
       body: JSON.stringify({ text, rating: Number.isInteger(rating) ? rating : undefined }),
       signal: AbortSignal.timeout(15000), // 15초 타임아웃
     });
@@ -62,7 +67,7 @@ export async function analyzeSentimentBatch(texts: string[]): Promise<SentimentR
     for (let i = 0; i < texts.length; i += BATCH_CHUNK) {
       const res = await fetch(`${FASTAPI_URL}/api/sentiment/batch`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: SENTIMENT_HEADERS,
         body: JSON.stringify({ texts: texts.slice(i, i + BATCH_CHUNK) }),
         signal: AbortSignal.timeout(120000), // 긴 영어 리뷰 수십 개 → CPU 추론에 시간이 걸림
       });

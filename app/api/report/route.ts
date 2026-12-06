@@ -27,7 +27,7 @@ export async function GET(req: NextRequest) {
       ...tmdbReviews.map((r) => ({ id: r.id, content: r.content })),
       ...traktComments.map((c) => ({ id: c.id, content: c.content })),
     ];
-    const cached = getCachedSentiments(external.map((r) => r.id));
+    const cached = await getCachedSentiments(external.map((r) => r.id));
     const uncached = external.filter((r) => !cached.has(r.id));
 
     if (uncached.length > 0) {
@@ -38,11 +38,11 @@ export async function GET(req: NextRequest) {
           { status: 503 }
         );
       }
-      getCachedSentiments(uncached.map((r) => r.id)).forEach((v, k) => cached.set(k, v));
+      (await getCachedSentiments(uncached.map((r) => r.id))).forEach((v, k) => cached.set(k, v));
     }
 
     // 2) CINELOG 자체 리뷰 (작성 시 이미 분석됨)
-    const ownReviews = listReviewsByMovie(id);
+    const ownReviews = await listReviewsByMovie(id);
 
     const items = [
       ...external.map((r) => ({ text: r.content, sClass: cached.get(r.id)!.senClass })),
@@ -106,7 +106,7 @@ function analyzeOnce(key: string, uncached: ExternalReview[]): Promise<boolean> 
   const job = (async () => {
     const results = await analyzeSentimentBatch(uncached.map((r) => r.content));
     if (!results) return false;
-    saveCachedSentiments(
+    await saveCachedSentiments(
       uncached.map((r, i) => ({ reviewId: r.id, senClass: results[i].sClass, score: results[i].score, method: results[i].method }))
     );
     return true;

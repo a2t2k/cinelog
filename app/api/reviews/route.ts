@@ -16,7 +16,7 @@ import { verifyTurnstile } from "@/lib/turnstile";
 
 export async function GET() {
   try {
-    return NextResponse.json({ success: true, data: listReviews() });
+    return NextResponse.json({ success: true, data: await listReviews() });
   } catch (error) {
     return NextResponse.json(
       { success: false, error: error instanceof Error ? error.message : "에러" },
@@ -49,7 +49,7 @@ export async function POST(req: NextRequest) {
     // 도배 방지: 같은 작성자가 같은 작품에 REVIEW_COOLDOWN_MS 안에 다시 쓰면 거절
     // (감성 분석 전에 자리를 먼저 예약해 동시에 여러 번 보내도 하나만 통과)
     const authorKey = getAuthorKey(req);
-    const waitMs = reserveReviewSlot(authorKey, movieId, REVIEW_COOLDOWN_MS);
+    const waitMs = await reserveReviewSlot(authorKey, movieId, REVIEW_COOLDOWN_MS);
     if (waitMs > 0) {
       const retryAfter = Math.ceil(waitMs / 1000);
       return NextResponse.json(
@@ -69,7 +69,7 @@ export async function POST(req: NextRequest) {
       const edit = createEditToken();
       token = edit.token;
 
-      review = insertReview(
+      review = await insertReview(
         {
           uuid: "UUID-" + Math.random().toString(36).substring(2, 6),
           movieId,
@@ -89,7 +89,7 @@ export async function POST(req: NextRequest) {
       );
     } catch (error) {
       // 저장 실패 → 예약을 풀어 바로 다시 시도할 수 있게
-      releaseReviewSlot(authorKey, movieId);
+      await releaseReviewSlot(authorKey, movieId);
       throw error;
     }
 

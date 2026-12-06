@@ -11,6 +11,7 @@ import ReviewFields, { EMPTY_DRAFT, ReviewDraft, validateDraft } from "@/compone
 import { TurnstileState, useTurnstile } from "@/components/Turnstile";
 import ReleaseCalendar from "@/components/ReleaseCalendar";
 import HeroBackdrop from "@/components/HeroBackdrop";
+import Logo from "@/components/Logo";
 import { OPEN_RELEASE_CALENDAR } from "@/components/Navbar";
 import { loadEditTokens, removeEditToken, saveEditToken } from "@/lib/editTokens";
 import { usePagedMovies } from "@/lib/usePagedMovies";
@@ -747,7 +748,7 @@ export default function HomePage() {
       <footer style={{ borderTop: '1px solid var(--border)' }}>
         <div className="container-x py-12 grid gap-10 grid-cols-2 md:grid-cols-[2fr_1fr_1fr]">
           <div className="col-span-2 md:col-span-1">
-            <div className="text-base font-bold tracking-[0.18em] mb-3" style={{ color: 'var(--gold)' }}>CINELOG</div>
+            <div className="mb-4"><Logo /></div>
             <p className="text-[0.82rem] leading-relaxed max-w-xs" style={{ color: 'var(--txt3)' }}>
               로그인 없이 쓰는 OTT 리뷰.<br />
               리뷰 감성 분석으로 작품의 실제 평가를 보여줍니다.
@@ -777,8 +778,23 @@ export default function HomePage() {
             ))}
           </div>
         </div>
-        <div className="container-x py-6 text-xs" style={{ color: 'var(--txt3)', borderTop: '1px solid var(--border)' }}>
-          © 2025 CINELOG. 작품 정보 제공: TMDB
+        {/* 데이터 출처 표기 — TMDB API 이용 약관(필수 문구), 스트리밍 정보는 TMDB 가 JustWatch 에서 받아오므로 함께 표기 */}
+        <div
+          className="container-x py-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs leading-relaxed"
+          style={{ color: 'var(--txt3)', borderTop: '1px solid var(--border)' }}
+        >
+          <span suppressHydrationWarning>© {new Date().getFullYear()} CINELOG</span>
+          <span>
+            작품 정보{' '}
+            <a href="https://www.themoviedb.org" target="_blank" rel="noopener noreferrer" className="link-muted underline-offset-2 hover:underline">TMDB</a>
+            {' · '}스트리밍 정보{' '}
+            <a href="https://www.justwatch.com/kr" target="_blank" rel="noopener noreferrer" className="link-muted underline-offset-2 hover:underline">JustWatch</a>
+            {' · '}리뷰 데이터{' '}
+            <a href="https://trakt.tv" target="_blank" rel="noopener noreferrer" className="link-muted underline-offset-2 hover:underline">Trakt</a>
+            <br className="sm:hidden" />
+            <span className="hidden sm:inline"> · </span>
+            이 서비스는 TMDB API를 사용하지만 TMDB의 보증이나 인증을 받지 않았습니다.
+          </span>
         </div>
       </footer>
 
