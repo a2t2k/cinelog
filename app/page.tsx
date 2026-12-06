@@ -791,6 +791,10 @@ export default function HomePage() {
             <a href="https://www.justwatch.com/kr" target="_blank" rel="noopener noreferrer" className="link-muted underline-offset-2 hover:underline">JustWatch</a>
             {' · '}리뷰 데이터{' '}
             <a href="https://trakt.tv" target="_blank" rel="noopener noreferrer" className="link-muted underline-offset-2 hover:underline">Trakt</a>
+            {/* 영어 감성 모델 — CC BY 4.0 저작자 표시 */}
+            {' · '}영어 감성 분석{' '}
+            <a href="https://huggingface.co/cardiffnlp/twitter-roberta-base-sentiment-latest" target="_blank" rel="noopener noreferrer" className="link-muted underline-offset-2 hover:underline">Cardiff NLP</a>
+            {' '}(CC BY 4.0)
             <br className="sm:hidden" />
             <span className="hidden sm:inline"> · </span>
             이 서비스는 TMDB API를 사용하지만 TMDB의 보증이나 인증을 받지 않았습니다.

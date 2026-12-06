@@ -1,6 +1,0 @@
-fastapi>=0.115
-uvicorn[standard]>=0.30
-transformers>=4.44
-torch>=2.3  # GPU(NVIDIA) 사용 시: pip install torch --index-url https://download.pytorch.org/whl/cu130
-anthropic>=0.70
-python-dotenv>=1.0

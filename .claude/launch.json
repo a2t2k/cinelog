@@ -9,15 +9,6 @@
         "dev"
       ],
       "port": 3000
-    },
-    {
-      "name": "sentiment",
-      "runtimeExecutable": "npm",
-      "runtimeArgs": [
-        "run",
-        "sentiment"
-      ],
-      "port": 8000
     }
   ]
 }

@@ -34,7 +34,7 @@ export async function GET(req: NextRequest) {
       const ok = await analyzeOnce(`${mediaType}-${id}`, uncached);
       if (!ok) {
         return NextResponse.json(
-          { success: false, error: "감성 분석 서버에 연결할 수 없습니다 (sentiment-api 실행 여부 확인)" },
+          { success: false, error: "감성 분석 모델을 불러오지 못했어요. 잠시 후 다시 시도해주세요." },
           { status: 503 }
         );
       }

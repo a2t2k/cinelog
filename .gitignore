@@ -47,3 +47,6 @@ __pycache__/
 
 # sqlite db
 /data/
+
+# 감성 분석 모델 업로드용 폴더 (Hugging Face 에 올림, git 제외)
+/.models/
